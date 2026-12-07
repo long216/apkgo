@@ -3,7 +3,7 @@ import { call } from "./api";
 import { baseStore, wasUnsupportedPlayReview } from "./types";
 import { AuditActions } from "./AuditActions";
 import type { Job, Schema } from "./types";
-import { taskTypes } from "./ui";
+import { notesForRegion, releaseNotesEntries, taskTypes } from "./ui";
 import { auditOutcome, confirmationJob, currentRetryNames, emptyHistoryQuery, historyState, historyPhase, historyReasons, outcomeCounts } from "./history-model";
 import type { HistoryPage, HistoryQuery, HistorySummary } from "./history-model";
 import { packageVersion } from "./package-ui";
@@ -71,8 +71,9 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
     if(!pre)throw new Error("预检查状态已改变，请刷新记录");
     if(!pre.request.stores.includes(store))throw new Error("此账号不在预检查范围内，请刷新记录");
     if(pre.request.listing)throw new Error("此预检查含旧版商店资料，请在新建任务中重新预检查");
-    const pkg=pre.request.packages?.[pre.request.bindings[store]];
-    if(!await call<boolean>("Confirm",`确认正式提交「${pre.profile_name}」的此账号？\n\n${label(store)} · ${store}\n${pkg?.package_name || ""}\n${pkg?.path || ""}\n更新说明：${pre.request.notes}\n上架：${pre.request.release_time?new Date(pre.request.release_time).toLocaleString():"正常审核后上架"}\n\n仅提交此账号。将重新检查安装包和凭证。发布钩子及自定义脚本会执行本地命令；提交完成不代表审核通过。`))return;
+    const region=pre.request.bindings[store];
+    const pkg=pre.request.packages?.[region];
+    if(!await call<boolean>("Confirm",`确认正式提交「${pre.profile_name}」的此账号？\n\n${label(store)} · ${store}\n${pkg?.package_name || ""}\n${pkg?.path || ""}\n更新说明：${notesForRegion(pre.request,region)}\n上架：${pre.request.release_time?new Date(pre.request.release_time).toLocaleString():"正常审核后上架"}\n\n仅提交此账号。将重新检查安装包和凭证。发布钩子及自定义脚本会执行本地命令；提交完成不代表审核通过。`))return;
     await call("StartPublish",{...pre.request,stores:[store],dry_run:false,preflight_id:pre.id});
     setQuery(old=>({...old,keep_id:h.id}));
   }
@@ -140,13 +141,14 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
             const original = [...records].reverse().find(j => j.kind === "publish" && !j.request.dry_run) || records[records.length - 1];
             const { request } = original;
             const packages = Object.entries(request.packages || {});
+            const notes = releaseNotesEntries(request);
             const releaseTime = original.kind === "publish" ? request.release_time : undefined;
-            if (!packages.length && !request.notes && !releaseTime && !request.listing && !original.listing_result) return null;
+            if (!packages.length && !notes.length && !releaseTime && !request.listing && !original.listing_result) return null;
             return <details className="history-parameters">
               <summary>查看任务参数</summary>
               <div>
                 {packages.map(([region, p]) => <p key={region}><strong>{region === "domestic" ? "国内包" : "海外包"}</strong> · {p?.package_name}<small className="file-path">{p?.path || "无安装包"}</small></p>)}
-                {request.notes && <><h4>更新说明</h4><pre>{request.notes}</pre></>}
+                {notes.map(({ label, text }) => <div key={label}><h4>{label}</h4><pre>{text}</pre></div>)}
                 {releaseTime && <p className="hint">定时上架 {new Date(releaseTime).toLocaleString()}</p>}
                 {request.listing && <details><summary>随版本提交的资料 JSON</summary><pre>{JSON.stringify(request.listing, null, 2)}</pre></details>}
                 {original.listing_result && <details><summary>历史资料读取结果</summary><pre>{JSON.stringify(original.listing_result, null, 2)}</pre></details>}

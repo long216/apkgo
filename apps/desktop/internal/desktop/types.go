@@ -66,12 +66,21 @@ type PublishRequest struct {
 	Bindings       map[string]string       `json:"bindings"`
 	Stores         []string                `json:"stores"`
 	Notes          string                  `json:"notes"`
+	OverseasNotes  *string                 `json:"overseas_notes,omitempty"`
 	TimeoutSeconds int                     `json:"timeout_seconds"`
 	DryRun         bool                    `json:"dry_run"`
 	PreflightID    string                  `json:"preflight_id"`
 	ReleaseTime    string                  `json:"release_time,omitempty"`
 	Listing        *listing.File           `json:"listing,omitempty"`
 }
+
+func (r PublishRequest) notesForRegion(region string) string {
+	if region == "overseas" && r.OverseasNotes != nil {
+		return *r.OverseasNotes
+	}
+	return r.Notes
+}
+
 type Attempt struct {
 	Store        string        `json:"store"`
 	Region       string        `json:"region"`

@@ -29,7 +29,10 @@ import type {
   Channel,
 } from "./types";
 
-const defaultReleaseNotes = "优化部分细节,提升用户体验。";
+const defaultReleaseNotes: Record<Region, string> = {
+  domestic: "优化部分细节,提升用户体验。",
+  overseas: "User experience improves and bug fixes.",
+};
 
 type Page = "profiles" | "publish" | "jobs" | "settings";
 export default function App() {
@@ -186,7 +189,7 @@ export default function App() {
   }
   async function selectPublishProfile(id: string) {
     if (!id || publishProfile?.id === id) return;
-    const hasDraft = regions.some(r => packages[r].path) || notes !== defaultReleaseNotes || schedule.enabled;
+    const hasDraft = regions.some(r => packages[r].path || notes[r] !== defaultReleaseNotes[r]) || schedule.enabled;
     if (hasDraft && !await call<boolean>("Confirm", "切换商店配置会清空当前发布草稿，是否继续？")) return;
     resetPublishDraft(await call<Profile>("PublishProfile", id));
   }
@@ -225,7 +228,8 @@ export default function App() {
       packages,
       bindings,
       stores: selected,
-      notes,
+      notes: notes[usedRegions[0] ?? "domestic"],
+      overseas_notes: usedRegions.length > 1 ? notes.overseas : undefined,
       timeout_seconds: savedTimeout,
       dry_run: dry,
       preflight_id: dry ? "" : preflight,
@@ -238,9 +242,9 @@ export default function App() {
   const active = jobs.find((j) => j.kind !== "audit" && j.state === "running");
   const schemaFor = (name: string) => schemas.find((s) => s.name === baseStore(name));
   const label = (name: string) => schemaFor(name)?.label || name;
-  const notesRequiredBy = [...new Set(selected.filter(name => schemaFor(name)?.requires_release_notes).map(label))];
-  const notesRequirements = notesRequiredBy.map(store => `${store} 必填`);
-  if (selected.some(name => baseStore(name) === "xiaomi")) notesRequirements.push("小米更新版本时必填");
+  const usedRegions = regions.filter(region => selected.some(store => bindings[store] === region));
+  const storesRequiringNotes = selected.filter(store => schemaFor(store)?.requires_release_notes);
+  const missingNotes = [...new Set(storesRequiringNotes.filter(store => !notes[bindings[store]]?.trim()).map(label))];
   const unsupportedScheduleStores = [...new Set(selected
     .filter(name => baseStore(name) !== "googleplay" && !schemaFor(name)?.scheduled)
     .map(label))];
@@ -248,7 +252,7 @@ export default function App() {
     ? `${unsupportedScheduleStores.join("、")} 不支持定时，将立即发布。` : "";
   const googlePlayPublishingNotice = selected.some(name => baseStore(name) === "googleplay")
     ? "Google Play 将根据发布概览的配置发布。" : "";
-  const publishIssue = publicationIssue(selected, bindings, packages, notes, savedTimeout, notesRequiredBy) || scheduleIssue(schedule);
+  const publishIssue = publicationIssue(selected, bindings, packages, savedTimeout, missingNotes) || scheduleIssue(schedule);
   const activeIssue = active ? "已有任务正在执行，请等待完成" : "";
   const preflightAction = ready ? "查看预检查结果" : preflightRunning ? "查看预检查进度"
     : pre ? "重新预检查" : "执行预检查";
@@ -626,24 +630,36 @@ export default function App() {
               {publishProfile && (
                 <>
                   {packageGroups(publishProfile.channels)}
-                  <section className="card">
-                    <h3 className="release-notes-heading">
-                      <label htmlFor="publish-notes">更新说明</label>
-                      {notesRequirements.length > 0 && <small id="publish-notes-requirements">{notesRequirements.join("，")}</small>}
-                    </h3>
-                    <textarea
-                      id="publish-notes"
-                      aria-describedby={notesRequirements.length ? "publish-notes-requirements" : undefined}
-                      rows={2}
-                      required={notesRequiredBy.length > 0}
-                      placeholder="描述此次版本更新内容"
-                      value={notes}
-                      onChange={e => {
-                        setNotes(e.target.value);
-                        setPreflight("");
-                      }}
-                    />
-                  </section>
+                  {usedRegions.length > 0 && <section className="card">
+                    {usedRegions.map(region => {
+                      const id = `publish-notes-${region}`;
+                      const required = [...new Set(storesRequiringNotes.filter(store => bindings[store] === region).map(label))];
+                      const requirements = required.map(store => `${store} 必填`);
+                      if (selected.some(store => bindings[store] === region && baseStore(store) === "xiaomi")) {
+                        requirements.push("小米更新版本时必填");
+                      }
+                      const title = region === "domestic" ? "国内更新说明" : "海外更新说明";
+                      return <div className="release-notes-field" key={region}>
+                        <h3 className="release-notes-heading">
+                          <label htmlFor={id}>{title}</label>
+                          {requirements.length > 0 && <small id={`${id}-requirements`}>{requirements.join("，")}</small>}
+                        </h3>
+                        <textarea
+                          id={id}
+                          aria-describedby={requirements.length ? `${id}-requirements` : undefined}
+                          rows={2}
+                          required={required.length > 0}
+                          placeholder="描述此次版本更新内容"
+                          value={notes[region]}
+                          onChange={e => {
+                            const text = e.target.value;
+                            setNotes(current => ({ ...current, [region]: text }));
+                            setPreflight("");
+                          }}
+                        />
+                      </div>;
+                    })}
+                  </section>}
                   <ReleaseSchedule value={schedule} onChange={next => { setSchedule(next); setPreflight(""); }}
                     channelNotice={unsupportedScheduleNotice + googlePlayPublishingNotice} />
                 </>

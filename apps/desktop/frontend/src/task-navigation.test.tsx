@@ -96,7 +96,7 @@ describe("新任务进入历史",()=>{
     expect(document.activeElement).toBe(within(reopened).getByRole("heading", {name:"发布前最终核对"}));
     expect(api.mock.calls.filter(([method]) => method === "StartPublish")).toHaveLength(1);
     fireEvent.click(within(reopened).getByRole("button", {name:"返回修改"}));
-    fireEvent.change(screen.getByRole("textbox", {name:"更新说明"}), {target:{value:"修改后的说明"}});
+    fireEvent.change(screen.getByRole("textbox", {name:"国内更新说明"}), {target:{value:"修改后的说明"}});
     expect(screen.queryByRole("button", {name:"查看预检查结果"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name:"执行预检查"}));
     await screen.findByRole("dialog", {name:"发布前最终核对"});

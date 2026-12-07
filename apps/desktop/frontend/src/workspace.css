@@ -97,6 +97,7 @@ fieldset:disabled { opacity: .8; }
 .release-notes-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .release-notes-heading label { color: inherit; font: inherit; margin: 0; }
 .release-notes-heading small { color: #53637a; font-size: 13px; font-weight: 400; }
+.release-notes-field + .release-notes-field { margin-top: 16px; }
 .account-card > summary { display: flex; align-items: center; gap: 14px; list-style: none; flex-wrap: wrap; }
 .account-card > summary::-webkit-details-marker { display: none; }
 .account-card > summary > span:not(.tag):not(.expand-label) { color: #65758c; }

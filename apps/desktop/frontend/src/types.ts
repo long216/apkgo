@@ -47,6 +47,7 @@ export type Request = {
   bindings: Record<string, Region>;
   stores: string[];
   notes: string;
+  overseas_notes?: string;
   timeout_seconds: number;
   dry_run: boolean;
   preflight_id: string;

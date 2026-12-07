@@ -584,6 +584,8 @@ func accountRequest(r PublishRequest, name string) PublishRequest {
 	r.Stores = []string{name}
 	r.Bindings = map[string]string{name: region}
 	r.Packages = map[string]PackageInput{region: r.Packages[region]}
+	r.Notes = r.notesForRegion(region)
+	r.OverseasNotes = nil
 	return r
 }
 func (s *Service) Start(req PublishRequest) (string, error) { return s.start(req, "", "publish") }
@@ -649,10 +651,16 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 	}
 	req.Bindings = maps.Clone(req.Bindings)
 	req.Stores = slices.Clone(req.Stores)
+	if req.OverseasNotes != nil {
+		notes := *req.OverseasNotes
+		req.OverseasNotes = &notes
+	}
 	if err := validateRelease(req); err != nil {
 		return "", err
 	}
-	if kind == "publish" && strings.TrimSpace(req.Notes) == "" && slices.ContainsFunc(req.Stores, requiresReleaseNotes) {
+	if kind == "publish" && slices.ContainsFunc(channels, func(c Channel) bool {
+		return requiresReleaseNotes(c.Store) && strings.TrimSpace(req.notesForRegion(c.Region)) == ""
+	}) {
 		return "", fmt.Errorf("请填写 OPPO 更新说明")
 	}
 	j := Job{ID: uuid.NewString(), ParentID: parent, ProfileName: p.Name, Kind: kind, State: "running", CreatedAt: now(), Request: req, Attempts: []Attempt{}}
@@ -998,7 +1006,7 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, done c
 			}
 		} else {
 			progress := &guiProgress{service: s, id: id, region: region, channels: channels, reporters: map[string]*guiReporter{}}
-			result, e := s.engine.Run(ctx, apkgo.Job{Config: cfg, APKFile: pkg.Path, APKFile64: pkg.Path64, Stores: groupNames(group), Notes: j.Request.Notes, ReleaseTime: releaseTime(j.Request), DryRun: j.Request.DryRun, Timeout: time.Duration(j.Request.TimeoutSeconds) * time.Second, Progress: progress, Events: func(ev uploader.Event) {
+			result, e := s.engine.Run(ctx, apkgo.Job{Config: cfg, APKFile: pkg.Path, APKFile64: pkg.Path64, Stores: groupNames(group), Notes: j.Request.notesForRegion(region), ReleaseTime: releaseTime(j.Request), DryRun: j.Request.DryRun, Timeout: time.Duration(j.Request.TimeoutSeconds) * time.Second, Progress: progress, Events: func(ev uploader.Event) {
 				if ev.Type == uploader.EventHookRun && ev.Err != nil {
 					_ = s.mutate(id, func(j *Job) {
 						for k := range j.Attempts {

@@ -87,6 +87,42 @@ func waitJob(t *testing.T, s *Service, id string) Job {
 	t.Fatal("job timed out")
 	return Job{}
 }
+
+func TestReleaseNotesFollowPackageRegion(t *testing.T) {
+	s, _, req := fixture(t)
+	engine := &fakeEngine{}
+	s.engine = engine
+	overseas := "User experience improves and bug fixes."
+	req.Notes = "优化部分细节,提升用户体验。"
+	req.OverseasNotes = &overseas
+	preflight, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := waitJob(t, s, preflight)
+	if pre.State != "succeeded" || pre.Request.OverseasNotes == nil || *pre.Request.OverseasNotes != overseas {
+		t.Fatal("preflight did not save the overseas notes", pre)
+	}
+	req.DryRun, req.PreflightID = false, preflight
+	id, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job := waitJob(t, s, id); job.State != "succeeded" {
+		t.Fatal(job)
+	}
+	if len(engine.calls) != 4 {
+		t.Fatalf("expected two checks and two submissions, got %d", len(engine.calls))
+	}
+	wantByStore := map[string]string{"desktopcn": "优化部分细节,提升用户体验。", "desktopglobal": overseas}
+	for _, call := range engine.calls {
+		want := wantByStore[call.Stores[0]]
+		if call.Notes != want {
+			t.Errorf("%s notes = %q, want %q", call.Stores[0], call.Notes, want)
+		}
+	}
+}
+
 func TestTaskBindingsAreRequiredAndIndependent(t *testing.T) {
 	s, p, req := fixture(t)
 	engine := &fakeEngine{}

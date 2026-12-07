@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import { packageVersion } from "./package-ui";
 import { categoryNames, regionNames, regions } from "./types";
 import type { Attempt, Job, PackageInfo, Region } from "./types";
-import { taskState } from "./ui";
+import { releaseNotesEntries, taskState } from "./ui";
 
 const checkStates: Record<string, string> = {
   running: "正在执行",
@@ -82,6 +82,7 @@ export function PublishPreflight({
     const accounts = job.request.stores.filter(store => job.request.bindings[store] === region);
     return pkg && accounts.length ? [{ region, pkg, accounts }] : [];
   }) : [];
+  const notes = ready && job ? releaseNotesEntries(job.request) : [];
 
   return (
     <dialog ref={dialog} className="publish-check-dialog" aria-labelledby="publish-check-title" onCancel={event => {
@@ -125,10 +126,10 @@ export function PublishPreflight({
                   <CheckAttempts attempts={attempts.filter(attempt => accounts.includes(attempt.store))} label={label} />
                 </section>
               ))}
-              {job.request.notes.trim() && <section className="publish-check-package-detail">
-                <h3>本次更新说明</h3>
-                <pre>{job.request.notes}</pre>
-              </section>}
+              {notes.map(({ label, text }) => <section className="publish-check-package-detail" key={label}>
+                <h3>{label}</h3>
+                <pre>{text}</pre>
+              </section>)}
             </details>
             <p className="hint publish-check-note">确认发布后会向 {job.request.stores.length} 个账号提交。提交完成不代表审核通过。已配置的发布钩子和自定义脚本会执行本地命令。</p>
             {blockedReason && <p className="publish-check-error" role="status">{blockedReason}</p>}

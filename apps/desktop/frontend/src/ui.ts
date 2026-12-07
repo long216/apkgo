@@ -1,5 +1,5 @@
-import { baseStore } from "./types";
-import type { Channel, Job, Package, Region, Schema } from "./types";
+import { baseStore, regions } from "./types";
+import type { Channel, Job, Package, Region, Request, Schema } from "./types";
 
 export const taskTypes: Record<string, string> = { publish: "正式发布", preflight: "预检查", diagnose: "凭证诊断", audit: "审核查询", listing: "商店资料" };
 export function taskType(j: Job) { return j.kind === "publish" && j.request.dry_run ? "preflight" : j.kind; }
@@ -9,7 +9,7 @@ export function taskState(j: Job) {
   if (j.state === "succeeded" && taskType(j) !== "publish") return "已完成";
   return ({ running: "正在执行", succeeded: "提交完成", partial_failed: "部分失败", failed: "失败", cancelled: "已取消", interrupted: "已中断", queued: "等待执行" } as Record<string, string>)[j.state] || j.state;
 }
-export function publicationIssue(stores: string[], bindings: Record<string, Region>, packages: Record<Region, Package>, notes: string, timeout: number, notesRequiredBy: string[]) {
+export function publicationIssue(stores: string[], bindings: Record<string, Region>, packages: Record<Region, Package>, timeout: number, missingNotes: string[]) {
   if (!stores.length) return "请至少选择一个目标账号";
   for (const store of stores) {
     const region = bindings[store];
@@ -17,9 +17,26 @@ export function publicationIssue(stores: string[], bindings: Record<string, Regi
     if (!packages[region]?.path) return `${region === "domestic" ? "国内包" : "海外包"}尚未选择`;
     if (!packages[region]?.package_name.trim()) return `${region === "domestic" ? "国内包" : "海外包"}尚未填写包名`;
   }
-  if (notesRequiredBy.length && !notes.trim()) return `请填写 ${notesRequiredBy.join("、")} 更新说明`;
+  if (missingNotes.length) return `请填写 ${missingNotes.join("、")} 更新说明`;
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 86400) return "任务超时应为 1 到 86400 秒";
   return "";
+}
+
+export function notesForRegion(request: Request, region: Region) {
+  return region === "overseas" ? request.overseas_notes ?? request.notes : request.notes;
+}
+
+export function releaseNotesEntries(request: Request) {
+  if (request.overseas_notes === undefined) {
+    return request.notes.trim() ? [{ label: "更新说明", text: request.notes }] : [];
+  }
+  return regions
+    .filter(region => request.stores.some(store => request.bindings[store] === region))
+    .map(region => ({
+      label: region === "domestic" ? "国内更新说明" : "海外更新说明",
+      text: notesForRegion(request, region),
+    }))
+    .filter(entry => entry.text.trim());
 }
 
 export function summaryAccounts(channels: Pick<Channel, "store" | "account">[], schemas: Schema[]) {
