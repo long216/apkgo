@@ -56,6 +56,9 @@ func TestGooglePlayAuditUsesSubmittedTrackAfterProfileChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.StartAuditMonitor(time.Hour)
+			if err := s.RefreshAudit(id, playAuditTestAccount); err != nil {
+				t.Fatal(err)
+			}
 			r := waitReview(t, s, id, func(r ReviewStatus) bool { return r.State == "approved" })
 			if r.Scope != "submission" || r.Watching {
 				t.Fatalf("approved review: %+v", r)

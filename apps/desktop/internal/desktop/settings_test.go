@@ -15,8 +15,7 @@ func TestBackgroundSettingsDefaultAndLegacyMigration(t *testing.T) {
 	if err != nil || !settings.CloseToTray || settings.TimeoutSeconds != 900 {
 		t.Fatal("legacy settings did not keep default background mode", settings, err)
 	}
-	settings.CloseToTray = false
-	if err := s.SaveSettings(settings); err != nil {
+	if err := s.SetCloseToTray(false); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := s.Settings()
@@ -29,5 +28,36 @@ func TestBackgroundSettingsDefaultAndLegacyMigration(t *testing.T) {
 	loaded, _ = s.Settings()
 	if loaded.CloseToTray {
 		t.Fatal("failed settings save changed preference")
+	}
+}
+
+func TestSavingRuntimeAndFeishuSettingsSeparately(t *testing.T) {
+	s, _, _ := fixture(t)
+	const originalURL = "https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-4234-8234-123456789012"
+	const updatedURL = "https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-4234-8234-123456789013"
+	settings := Settings{TimeoutSeconds: 913, CloseToTray: true, FeishuWebhookURL: originalURL}
+	if err := s.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCloseToTray(false); err != nil {
+		t.Fatal(err)
+	}
+	settings.CloseToTray = false
+	if got, err := s.Settings(); err != nil || got != settings {
+		t.Fatal("saving runtime changed other settings", got, err)
+	}
+	if err := s.SaveFeishuWebhook(" " + updatedURL + " "); err != nil {
+		t.Fatal(err)
+	}
+	settings.FeishuWebhookURL = updatedURL
+	if got, err := s.Settings(); err != nil || got != settings {
+		t.Fatal("saving Webhook changed other settings", got, err)
+	}
+	if err := s.SaveFeishuWebhook(""); err != nil {
+		t.Fatal(err)
+	}
+	settings.FeishuWebhookURL = ""
+	if got, err := s.Settings(); err != nil || got != settings {
+		t.Fatal("clearing Webhook changed other settings", got, err)
 	}
 }

@@ -26,9 +26,8 @@ export type Schema = {
   platform?: string;
   ui_fields: Field[];
   scheduled?: boolean;
-  listing?: Record<string, unknown>;
   can_audit?: boolean;
-  can_read_listing?: boolean;
+  requires_release_notes?: boolean;
 };
 export type PackageInfo = {
   kind: string;
@@ -94,14 +93,6 @@ export const reviewNames: Record<string, string> = {
   rejected: "审核驳回", withdrawn: "已撤回", unknown: "状态未知",
   unsupported: "不支持审核查询",
 };
-export function reviewTitle(r?: ReviewStatus | null) {
-  return r?.scope === "application"
-    ? "本次提交：无法确认审核结果"
-    : `审核状态：${reviewNames[r?.state || "pending"] || "状态未知"}`;
-}
-export function canReview(j: Job, a: Attempt) {
-  return (j.kind === "publish" || j.kind === "audit") && !j.request.dry_run && a.state === "succeeded";
-}
 export function wasUnsupportedPlayReview(a: Attempt, published: boolean) {
   return published && a.review?.state === "unsupported" && baseStore(a.store) === "googleplay";
 }
@@ -139,17 +130,11 @@ export function accepts(schema: Schema, kind: string) {
     : schema.platform !== "harmony" &&
         (kind !== "aab" || schema.accepts_aab === true);
 }
-export function retryable(a: Attempt) {
-  return ["failed", "interrupted", "cancelled"].includes(a.state);
-}
-export function taskPackageName(request: Request, region: Region) {
-  return request.packages?.[region]?.package_name || "";
-}
 export function preflightSubmitted(id: string, jobs: Job[]) {
   return jobs.some((j) => j.kind === "publish" && !j.request.dry_run && j.request.preflight_id === id);
 }
 export type ListingFields = { brief?: string; description?: string; icon?: string; screenshots?: string[] };
-export type Listing = ListingFields & { stores?: Record<string, ListingFields> };
+export type Listing = ListingFields & { exact_accounts?: boolean; stores?: Record<string, ListingFields> };
 export function baseStore(name: string) { return name.split(".")[0]; }
 // 只提供新建发布的初始值，不写入账号配置，也不覆盖用户手动选择。
 export function defaultBindings(channels: Channel[]): Record<string, Region> {

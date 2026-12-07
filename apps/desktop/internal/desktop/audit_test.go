@@ -20,9 +20,10 @@ type auditTestEngine struct {
 // Restore an existing database record; production no longer creates independent audit jobs.
 func restoreLegacyAudit(t *testing.T, s *Service, p Profile, pkg string, watch bool) string {
 	t.Helper()
-	req, err := readRequestFor(p.ID, pkg, []string{"desktopcn"})
-	if err != nil {
-		t.Fatal(err)
+	req := PublishRequest{
+		ProfileID: p.ID, Stores: []string{"desktopcn"},
+		Packages: map[string]PackageInput{"domestic": {PackageName: pkg}},
+		Bindings: map[string]string{"desktopcn": "domestic"}, TimeoutSeconds: 600,
 	}
 	j := Job{ID: "legacy-audit", ProfileName: p.Name, Kind: "audit", State: "queued", CreatedAt: now(), Request: req,
 		Attempts: []Attempt{{Store: "desktopcn", Region: "domestic", State: "succeeded", Review: &ReviewStatus{Scope: "application", State: "pending", Pending: true, Watching: watch, NextCheckAt: now()}}}}
@@ -44,6 +45,12 @@ func (e *auditTestEngine) QueryAudit(ctx context.Context, name string, cfg map[s
 func auditFixture(t *testing.T, query func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool)) (*Service, string) {
 	t.Helper()
 	s, _, req := fixture(t)
+	s.auditInitialDelay = 0
+	return s, submitForAudit(t, s, req, query)
+}
+
+func submitForAudit(t *testing.T, s *Service, req PublishRequest, query func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool)) string {
+	t.Helper()
 	req.Stores = []string{"desktopcn"}
 	s.engine = &auditTestEngine{query: query, versionEcho: true}
 	pre, err := s.Start(req)
@@ -67,7 +74,7 @@ func auditFixture(t *testing.T, query func(context.Context, string, map[string]s
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return s, id
+	return id
 }
 
 func waitReview(t *testing.T, s *Service, id string, predicate func(ReviewStatus) bool) ReviewStatus {
@@ -86,6 +93,51 @@ func waitReview(t *testing.T, s *Service, id string, predicate func(ReviewStatus
 	j, _ := s.GetJob(id)
 	t.Fatalf("review timed out: %+v", j.Attempts[0].Review)
 	return ReviewStatus{}
+}
+
+func TestProductionAuditScheduleAndManualRefresh(t *testing.T) {
+	s, _, req := fixture(t)
+	submittingAt := time.Now()
+	var calls atomic.Int64
+	id := submitForAudit(t, s, req, func(ctx context.Context, name string, cfg map[string]string, q store.AuditQuery) (store.AuditResult, bool) {
+		if calls.Add(1) == 1 {
+			return store.AuditResult{State: store.AuditReviewing}, true
+		}
+		return store.AuditResult{Error: "store temporarily unavailable"}, true
+	})
+	saved, err := s.db.jobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstDue string
+	for _, job := range saved {
+		if job.ID == id {
+			firstDue = job.Attempts[0].Review.NextCheckAt
+		}
+	}
+	due, err := time.Parse(time.RFC3339Nano, firstDue)
+	if err != nil || due.Before(submittingAt.Add(4*time.Hour)) || due.After(time.Now().Add(4*time.Hour)) {
+		t.Fatalf("initial check was not persisted for four hours after submission: %v, %v", due, err)
+	}
+	if work := s.nextAudit(); work != nil {
+		t.Fatalf("picked a scheduled check before it was due: %+v", work)
+	}
+
+	s.StartAuditMonitor(0)
+	for tick, ready := range []func(ReviewStatus) bool{
+		func(r ReviewStatus) bool { return r.State == "reviewing" },
+		func(r ReviewStatus) bool { return r.Failures == 1 },
+	} {
+		if err := s.RefreshAudit(id, "desktopcn"); err != nil {
+			t.Fatal(err)
+		}
+		r := waitReview(t, s, id, ready)
+		checked, checkedErr := time.Parse(time.RFC3339Nano, r.CheckedAt)
+		next, nextErr := time.Parse(time.RFC3339Nano, r.NextCheckAt)
+		if checkedErr != nil || nextErr != nil || next.Before(checked.Add(time.Hour)) || next.After(time.Now().Add(time.Hour)) {
+			t.Fatalf("check %d did not queue the next automatic check in one hour: %+v", tick+1, r)
+		}
+	}
 }
 
 func TestAuditAutomaticPollingAndTerminalStop(t *testing.T) {

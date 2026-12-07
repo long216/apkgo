@@ -4,7 +4,6 @@ import (
 	"github.com/KevinGong2013/apkgo/v4/pkg/apk"
 	"github.com/KevinGong2013/apkgo/v4/pkg/config"
 	"github.com/KevinGong2013/apkgo/v4/pkg/listing"
-	"github.com/KevinGong2013/apkgo/v4/pkg/store"
 )
 
 type PackageInput struct {
@@ -44,16 +43,15 @@ type Field struct {
 	Label       string `json:"label"`
 }
 type Schema struct {
-	Name           string             `json:"name"`
-	ConsoleURL     string             `json:"console_url"`
-	AcceptsAAB     bool               `json:"accepts_aab"`
-	Platform       string             `json:"platform"`
-	Label          string             `json:"label"`
-	UIFields       []Field            `json:"ui_fields"`
-	Scheduled      bool               `json:"scheduled"`
-	Listing        *store.ListingSpec `json:"listing,omitempty"`
-	CanAudit       bool               `json:"can_audit"`
-	CanReadListing bool               `json:"can_read_listing"`
+	Name                 string  `json:"name"`
+	ConsoleURL           string  `json:"console_url"`
+	AcceptsAAB           bool    `json:"accepts_aab"`
+	Platform             string  `json:"platform"`
+	Label                string  `json:"label"`
+	UIFields             []Field `json:"ui_fields"`
+	Scheduled            bool    `json:"scheduled"`
+	CanAudit             bool    `json:"can_audit"`
+	RequiresReleaseNotes bool    `json:"requires_release_notes,omitempty"`
 }
 type PackageInfo struct {
 	MetadataWarning string    `json:"metadata_warning,omitempty"`

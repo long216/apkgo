@@ -1,8 +1,6 @@
-import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CredentialEditor } from "./CredentialEditor";
-import { ListingEditor } from "./ListingEditor";
 import App from "./App";
 import type { Schema } from "./types";
 
@@ -27,14 +25,15 @@ describe("页面组件回归", () => {
   });
   it("新建任务只提供发布，不提供独立审核查询或任务类型切换", () => {
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("选择安装包与商店账号");
+    expect(html).toContain("<h1>新建任务</h1>");
+    expect(html).not.toContain("选择安装包与商店账号");
     expect(html).not.toContain("新建任务类型");
     expect(html).not.toContain("查询审核状态");
     expect(html).not.toContain("读取商店资料");
   });
   it("发布起始区提供配置创建，不展示流程说明和重复空状态", () => {
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("先选择商店配置");
+    expect(html).toContain("选择商店配置");
     expect(html).toContain("＋ 创建配置");
     expect(html).not.toContain('aria-label="发布流程"');
     expect(html).not.toContain("预检查通过后正式发布");
@@ -46,7 +45,9 @@ describe("页面组件回归", () => {
     expect((html.match(/<textarea/g) || []).length).toBe(1);
     expect(html).toContain("TEST_SECRET");
     expect(html).toContain("认证方式");
-    expect(html).not.toContain('placeholder="商店开发者后台申请的客户端 ID');
+    expect(html).not.toContain("高级账号配置");
+    expect(html).not.toContain('id="credential-huawei.company-client_id"');
+    expect(html).toContain('for="credential-huawei.company-service_account_file"');
     expect(credentials.service_account_file).toContain("TEST_SECRET");
   });
   it("旧版方式显示客户端凭证，冲突数据不隐藏或自动删除", () => {
@@ -56,13 +57,5 @@ describe("页面组件回归", () => {
     const conflict = renderToStaticMarkup(<CredentialEditor channel={{ store: "huawei", account: "", credentials: { service_account: "BODY_A", service_account_file: "BODY_B" } }} schema={schema} onChange={() => {}} perform={perform} busy={false} />);
     expect(conflict).toContain("BODY_A"); expect(conflict).toContain("BODY_B");
     expect(conflict).toContain("重复配置");
-  });
-  it("资料编辑不显示原始规格 JSON，截图有预览及顺序操作", () => {
-    const html = renderToStaticMarkup(<ListingEditor value={{ screenshots: ["/tmp/a.png", "/tmp/b.png"] }} onChange={() => {}} names={["huawei"]} schemas={[schema]} perform={perform} />);
-    expect(html).toContain("image-preview");
-    expect(html).toContain("截图 1 后移");
-    expect(html).toContain("删除截图 2");
-    expect(html).not.toContain("JSON.stringify");
-    expect(html).toContain("预检查将逐项校验");
   });
 });

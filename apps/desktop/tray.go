@@ -48,5 +48,3 @@ func (a *App) RequestQuit() {
 	a.exitRequested.Store(true)
 	wruntime.Quit(a.ctx)
 }
-
-func (a *App) TrayAvailable() bool { return a.trayReady.Load() }

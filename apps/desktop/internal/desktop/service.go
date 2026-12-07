@@ -21,7 +21,6 @@ import (
 	"github.com/KevinGong2013/apkgo/v4/pkg/apk"
 	"github.com/KevinGong2013/apkgo/v4/pkg/apkgo"
 	"github.com/KevinGong2013/apkgo/v4/pkg/config"
-	"github.com/KevinGong2013/apkgo/v4/pkg/listing"
 	"github.com/KevinGong2013/apkgo/v4/pkg/store"
 	"github.com/KevinGong2013/apkgo/v4/pkg/uploader"
 	"github.com/google/uuid"
@@ -42,27 +41,28 @@ func (coreEngine) Diagnose(ctx context.Context, j apkgo.DiagnoseJob) (*apkgo.Dia
 }
 
 type Service struct {
-	mu            sync.Mutex
-	db            *database
-	dir           string
-	jobs          map[string]*Job
-	active        string
-	cancel        context.CancelFunc
-	done          chan struct{}
-	emit          func(string, any)
-	events        chan desktopEvent
-	stopEvents    chan struct{}
-	engine        Engine
-	auditInterval time.Duration
-	auditStop     context.CancelFunc
-	auditWake     chan struct{}
-	auditWG       sync.WaitGroup
-	auditRevision map[string]uint64
-	auditActive   string
-	auditCancel   context.CancelFunc
-	closing       bool
-	pendingWrites map[string]bool
-	feishuClient  *http.Client
+	mu                sync.Mutex
+	db                *database
+	dir               string
+	jobs              map[string]*Job
+	active            string
+	cancel            context.CancelFunc
+	done              chan struct{}
+	emit              func(string, any)
+	events            chan desktopEvent
+	stopEvents        chan struct{}
+	engine            Engine
+	auditInitialDelay time.Duration
+	auditInterval     time.Duration
+	auditStop         context.CancelFunc
+	auditWake         chan struct{}
+	auditWG           sync.WaitGroup
+	auditRevision     map[string]uint64
+	auditActive       string
+	auditCancel       context.CancelFunc
+	closing           bool
+	pendingWrites     map[string]bool
+	feishuClient      *http.Client
 }
 type desktopEvent struct {
 	name    string
@@ -74,7 +74,11 @@ func NewService(dir string, emit func(string, any)) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, dir: dir, jobs: map[string]*Job{}, engine: coreEngine{}, emit: emit, events: make(chan desktopEvent, 256), stopEvents: make(chan struct{})}
+	s := &Service{
+		db: db, dir: dir, jobs: map[string]*Job{}, engine: coreEngine{}, emit: emit,
+		events: make(chan desktopEvent, 256), stopEvents: make(chan struct{}),
+		auditInitialDelay: 4 * time.Hour, auditInterval: time.Hour,
+	}
 	// Only remove files inside the validated task-specific temporary directory.
 	temp := filepath.Join(dir, "credentials-temp")
 	if err = os.RemoveAll(temp); err != nil {
@@ -186,10 +190,10 @@ func (s *Service) Schemas() []Schema {
 			continue
 		}
 		ui := Schema{Name: sc.Name, ConsoleURL: sc.ConsoleURL, AcceptsAAB: sc.AcceptsAAB, Platform: sc.Platform, Label: labels[sc.Name], UIFields: []Field{}}
-		ui.Scheduled, ui.Listing = sc.SupportsScheduledRelease, sc.Listing
+		ui.Scheduled = sc.SupportsScheduledRelease
+		ui.RequiresReleaseNotes = requiresReleaseNotes(sc.Name)
 		// 核心尚未提供只读能力枚举；这里与现有注册表保持一致，不调用认证接口探测。
 		ui.CanAudit = slices.Contains([]string{"huawei", "harmony", "honor", "xiaomi", "oppo", "vivo", "meizu", "tencent", "samsung", "googleplay"}, sc.Name)
-		ui.CanReadListing = slices.Contains([]string{"huawei", "honor", "oppo", "vivo", "tencent"}, sc.Name)
 		if ui.Label == "" {
 			ui.Label = sc.Name
 		}
@@ -216,7 +220,6 @@ func (s *Service) Schemas() []Schema {
 			}
 			ui.UIFields = append(ui.UIFields, Field{f.Key, f.Required, f.Desc, typ, label})
 		}
-		ui.UIFields = append(ui.UIFields, Field{Key: "timeout", Label: "单商店超时", Description: "例如 5m 或 90s；留空沿用任务超时", Type: "text"}, Field{Key: "before", Label: "商店发布前脚本", Description: "仅正式发布执行，JSON 从标准输入传入", Type: "multiline"}, Field{Key: "after", Label: "商店发布后脚本", Description: "仅正式发布执行；脚本会操作当前电脑，请仅填写可信命令", Type: "multiline"})
 		result = append(result, ui)
 	}
 	return result
@@ -297,8 +300,45 @@ func (s *Service) DeleteProfile(id string) error {
 	_, err := s.db.db.Exec("DELETE FROM profiles WHERE id=?", id)
 	return err
 }
+
+const upsertSettings = "INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body"
+
 func (s *Service) Settings() (Settings, error) { return s.db.settings() }
+
+func (s *Service) SetCloseToTray(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings, err := s.db.settings()
+	if err != nil {
+		return err
+	}
+	settings.CloseToTray = enabled
+	body, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.db.Exec(upsertSettings, string(body))
+	return err
+}
+
+func (s *Service) SaveFeishuWebhook(url string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings, err := s.db.settings()
+	if err != nil {
+		return err
+	}
+	settings.FeishuWebhookURL = url
+	return s.saveSettingsLocked(settings)
+}
+
 func (s *Service) SaveSettings(v Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveSettingsLocked(v)
+}
+
+func (s *Service) saveSettingsLocked(v Settings) error {
 	if v.TimeoutSeconds < 1 || v.TimeoutSeconds > 86400 {
 		return fmt.Errorf("超时应为 1 到 86400 秒")
 	}
@@ -307,14 +347,12 @@ func (s *Service) SaveSettings(v Settings) error {
 		return err
 	}
 	b, _ := json.Marshal(v)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	tx, err := s.db.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", string(b)); err != nil {
+	if _, err = tx.Exec(upsertSettings, string(b)); err != nil {
 		return err
 	}
 	cleared := map[string]Job{}
@@ -508,23 +546,6 @@ func (s *Service) fingerprintContext(ctx context.Context, p Profile, r PublishRe
 			}
 		}
 	}
-	for _, path := range listingPaths(r) {
-		if err := localFile(path); err != nil {
-			return "", nil, fmt.Errorf("商店资料图片不可读取，请重新选择")
-		}
-		f, e := os.Open(path)
-		if e != nil {
-			return "", nil, fmt.Errorf("商店资料图片不可读取")
-		}
-		_, e = copyWithContext(ctx, h, f)
-		f.Close()
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		if e != nil {
-			return "", nil, fmt.Errorf("读取商店资料图片失败")
-		}
-	}
 	return hex.EncodeToString(h.Sum(nil)), fileErrors, nil
 }
 
@@ -573,10 +594,8 @@ func (s *Service) DiagnosePackage(profileID, storeName, packageName string) (str
 	return s.start(PublishRequest{ProfileID: profileID, Packages: map[string]PackageInput{"domestic": {PackageName: packageName}}, Bindings: map[string]string{storeName: "domestic"}, Stores: []string{storeName}, TimeoutSeconds: 120}, "", "diagnose")
 }
 func (s *Service) start(req PublishRequest, parent, kind string) (string, error) {
-	// 桌面端暂不提供商店资料同步；旧任务重试也不得重新提交历史资料。
-	if kind == "publish" {
-		req.Listing = nil
-	}
+	// Archived jobs may contain listing metadata. Never carry it into a new job.
+	req.Listing = nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != "" {
@@ -630,22 +649,11 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 	}
 	req.Bindings = maps.Clone(req.Bindings)
 	req.Stores = slices.Clone(req.Stores)
-	if kind == "publish" && req.Listing != nil {
-		if unknown := req.Listing.UnknownStores(groupNames(p.Channels)); len(unknown) > 0 {
-			return "", fmt.Errorf("商店资料包含未知或未配置的账号标识，请检查编辑范围")
-		}
-	}
 	if err := validateRelease(req); err != nil {
 		return "", err
 	}
-	if req.Listing != nil {
-		data, _ := json.Marshal(req.Listing)
-		var copy listing.File
-		_ = json.Unmarshal(data, &copy)
-		req.Listing = &copy
-	}
-	if kind == "publish" && strings.TrimSpace(req.Notes) == "" {
-		return "", fmt.Errorf("请填写更新说明")
+	if kind == "publish" && strings.TrimSpace(req.Notes) == "" && slices.ContainsFunc(req.Stores, requiresReleaseNotes) {
+		return "", fmt.Errorf("请填写 OPPO 更新说明")
 	}
 	j := Job{ID: uuid.NewString(), ParentID: parent, ProfileName: p.Name, Kind: kind, State: "running", CreatedAt: now(), Request: req, Attempts: []Attempt{}}
 	for _, c := range channels {
@@ -655,6 +663,9 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 		pre := s.jobs[req.PreflightID]
 		if pre == nil || pre.State != "succeeded" || !pre.Request.DryRun || pre.Kind != "publish" {
 			return "", fmt.Errorf("请先完成预检查")
+		}
+		if pre.Request.Listing != nil {
+			return "", fmt.Errorf("此预检查含旧版商店资料，请在新建任务中重新预检查")
 		}
 		// A persisted live job consumes only its selected accounts, even on failure.
 		for _, previous := range s.jobs {
@@ -954,41 +965,7 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, done c
 		if ctx.Err() != nil {
 			break
 		}
-		if j.Kind == "listing" {
-			engine, ok := s.engine.(listingEngine)
-			if !ok {
-				s.groupError(id, region, "当前引擎不支持资料读取")
-			} else {
-				report, e := engine.FetchListing(ctx, apkgo.ListingJob{Config: cfg, Stores: groupNames(group), Package: pkg.PackageName, OutDir: safeListingDirectory(s.dir, id)})
-				if e != nil || report == nil {
-					s.groupError(id, region, "读取商店资料失败，请检查凭证、包名及网络")
-				} else {
-					var loaded *listing.File
-					if report.File != "" {
-						loaded, e = listing.Load(report.File)
-					}
-					if e != nil {
-						s.groupError(id, region, "读取下载的资料文件失败")
-					} else {
-						result := &apkgoListingReport{File: report.File, Stores: []ListingReadResult{}}
-						for _, row := range report.Stores {
-							fields := listing.Fields{}
-							if loaded != nil {
-								if l := loaded.Resolve(row.Store); l != nil {
-									fields = listing.Fields{Brief: l.Brief, Description: l.Description, Icon: l.Icon, Screenshots: l.Screenshots}
-								}
-							}
-							if report.File == "" {
-								fields.Brief, fields.Description = row.Brief, row.Description
-							}
-							result.Stores = append(result.Stores, ListingReadResult{Store: row.Store, Supported: row.Supported, Error: redact(row.Error, channels), Notes: row.Notes, Fields: fields})
-							s.recordStoreResult(id, &store.UploadResult{Store: row.Store, Success: row.Error == "", Error: row.Error}, channels)
-						}
-						_ = s.mutate(id, func(j *Job) { j.ListingResult = result })
-					}
-				}
-			}
-		} else if j.Kind == "diagnose" {
+		if j.Kind == "diagnose" {
 			report, e := s.engine.Diagnose(ctx, apkgo.DiagnoseJob{Config: cfg, Stores: j.Request.Stores, Package: pkg.PackageName})
 			if e != nil {
 				s.groupError(id, region, redact(e.Error(), channels))
@@ -1021,7 +998,7 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, done c
 			}
 		} else {
 			progress := &guiProgress{service: s, id: id, region: region, channels: channels, reporters: map[string]*guiReporter{}}
-			result, e := s.engine.Run(ctx, apkgo.Job{Config: cfg, APKFile: pkg.Path, APKFile64: pkg.Path64, Stores: groupNames(group), Notes: j.Request.Notes, Listing: j.Request.Listing, ReleaseTime: releaseTime(j.Request), DryRun: j.Request.DryRun, Timeout: time.Duration(j.Request.TimeoutSeconds) * time.Second, Progress: progress, Events: func(ev uploader.Event) {
+			result, e := s.engine.Run(ctx, apkgo.Job{Config: cfg, APKFile: pkg.Path, APKFile64: pkg.Path64, Stores: groupNames(group), Notes: j.Request.Notes, ReleaseTime: releaseTime(j.Request), DryRun: j.Request.DryRun, Timeout: time.Duration(j.Request.TimeoutSeconds) * time.Second, Progress: progress, Events: func(ev uploader.Event) {
 				if ev.Type == uploader.EventHookRun && ev.Err != nil {
 					_ = s.mutate(id, func(j *Job) {
 						for k := range j.Attempts {
@@ -1079,7 +1056,8 @@ func (s *Service) recordStoreResult(id string, result *store.UploadResult, chann
 			a.ExternalID = result.ExternalID
 			a.Listing = slices.Clone(result.Listing)
 			if result.Success && j.Kind == "publish" && !j.Request.DryRun && a.Review == nil {
-				a.Review = &ReviewStatus{State: "pending", Watching: true, NextCheckAt: now()}
+				next := time.Now().Add(s.auditInitialDelay).UTC().Format(time.RFC3339Nano)
+				a.Review = &ReviewStatus{State: "pending", Watching: true, NextCheckAt: next}
 			}
 		}
 	})

@@ -9,7 +9,7 @@ export function taskState(j: Job) {
   if (j.state === "succeeded" && taskType(j) !== "publish") return "已完成";
   return ({ running: "正在执行", succeeded: "提交完成", partial_failed: "部分失败", failed: "失败", cancelled: "已取消", interrupted: "已中断", queued: "等待执行" } as Record<string, string>)[j.state] || j.state;
 }
-export function publicationIssue(stores: string[], bindings: Record<string, Region>, packages: Record<Region, Package>, notes: string, timeout: number) {
+export function publicationIssue(stores: string[], bindings: Record<string, Region>, packages: Record<Region, Package>, notes: string, timeout: number, notesRequiredBy: string[]) {
   if (!stores.length) return "请至少选择一个目标账号";
   for (const store of stores) {
     const region = bindings[store];
@@ -17,7 +17,7 @@ export function publicationIssue(stores: string[], bindings: Record<string, Regi
     if (!packages[region]?.path) return `${region === "domestic" ? "国内包" : "海外包"}尚未选择`;
     if (!packages[region]?.package_name.trim()) return `${region === "domestic" ? "国内包" : "海外包"}尚未填写包名`;
   }
-  if (!notes.trim()) return "请填写更新说明";
+  if (notesRequiredBy.length && !notes.trim()) return `请填写 ${notesRequiredBy.join("、")} 更新说明`;
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 86400) return "任务超时应为 1 到 86400 秒";
   return "";
 }
@@ -39,8 +39,7 @@ export function credentialDescription(key: string, store: string) {
     api_key: "蒲公英开发者后台的 API Key。", api_token: "fir.im 控制台 → 账号 → API Token。",
     service_account_id: "三星 Seller Portal 的 Service Account ID。", content_id: "Galaxy Store 应用对应的 Content ID。",
     track: "选择 Google Play 发布轨道；留空沿用核心默认的正式生产轨道。", command: "可信的本地脚本路径或命令；正式发布时将在这台电脑执行。",
-    lang: "更新说明与商店资料的语言，如 zh-CN；留空沿用 AGC 默认语言。", chinese_mainland_flag: "境外注册开发者可指定是否分发至中国大陆。",
-    timeout: "例如 5m 或 90s；留空沿用本次任务超时。", before: "仅正式发布前执行，任务 JSON 从标准输入传入。", after: "仅正式发布后执行，结果 JSON 从标准输入传入。",
+    lang: "更新说明的语言，如 zh-CN；留空沿用 AGC 默认语言。", chinese_mainland_flag: "境外注册开发者可指定是否分发至中国大陆。",
   };
   return descriptions[key] || "填写商店开发者后台提供的对应配置值。";
 }

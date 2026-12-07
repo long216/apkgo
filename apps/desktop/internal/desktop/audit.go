@@ -68,6 +68,7 @@ func normalizeLegacyReview(a *Attempt) bool {
 }
 
 // StartAuditMonitor is called only after the real/demo engine has been selected.
+// A nonpositive interval keeps the service's configured interval.
 // One bounded worker handles both automatic and manual requests independently
 // of the upload task's context, and is cancelled and joined before closing SQLite.
 func (s *Service) StartAuditMonitor(interval time.Duration) {
@@ -76,10 +77,9 @@ func (s *Service) StartAuditMonitor(interval time.Duration) {
 	if s.auditStop != nil || s.closing {
 		return
 	}
-	if interval <= 0 {
-		interval = 5 * time.Minute
+	if interval > 0 {
+		s.auditInterval = interval
 	}
-	s.auditInterval = interval
 	s.auditWake = make(chan struct{}, 1)
 	s.auditRevision = map[string]uint64{}
 	ctx, cancel := context.WithCancel(context.Background())

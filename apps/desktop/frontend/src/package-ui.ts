@@ -9,6 +9,7 @@ export function packageVersion(name?: string, code?: number): string {
   return code ? `版本号 ${code}` : "未解析版本";
 }
 
-export function packageMetadataSummary(info: PackageInfo): string {
-  return [info.info.app_name, packageVersion(info.info.version_name, info.info.version_code)].filter(Boolean).join(" · ");
+export function packageMetadataSummary({ info, size_bytes }: PackageInfo): string {
+  const size = size_bytes ? `${(size_bytes / 1024 / 1024).toFixed(1)} MB` : "";
+  return [info.package, packageVersion(info.version_name, info.version_code), size].filter(Boolean).join(" · ");
 }

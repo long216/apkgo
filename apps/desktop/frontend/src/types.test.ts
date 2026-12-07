@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { accepts, emptyProfile, emptyPackages, defaultBindings, retryable, taskPackageName, preflightSubmitted, canReview, reviewNames, reviewTitle, baseStore, categoryNames } from "./types";
-import type { Schema, Attempt, Request, Job, ReviewStatus } from "./types";
+import { accepts, emptyProfile, emptyPackages, defaultBindings, preflightSubmitted, baseStore, categoryNames } from "./types";
+import type { Schema, Job } from "./types";
 describe("包与商店绑定", () => {
   it("国内商店默认国内包，海外商店默认海外包，按实例分别绑定", () => {
     const domestic = ["huawei", "harmony", "honor", "xiaomi", "oppo", "vivo", "meizu", "tencent", "pgyer", "fir", "huawei.company"];
@@ -35,11 +35,6 @@ describe("包与商店绑定", () => {
     expect(emptyProfile()).not.toHaveProperty("packages");
     expect(emptyPackages().domestic).not.toHaveProperty("path64");
   });
-  it("只重试失败或中断渠道", () => {
-    expect(retryable({ state: "failed" } as Attempt)).toBe(true);
-    expect(retryable({ state: "interrupted" } as Attempt)).toBe(true);
-    expect(retryable({ state: "succeeded" } as Attempt)).toBe(false);
-  });
 });
 describe("高级能力", () => {
   it("账号实例仍映射到原商店", () => {
@@ -47,39 +42,13 @@ describe("高级能力", () => {
     expect(baseStore("huawei.other")).toBe("huawei");
     expect(baseStore("googleplay")).toBe("googleplay");
   });
-  it("独立查询不依赖发布记录，资料任务不提供审核按钮", () => {
-    const request = {dry_run: false} as Request;
-    expect(canReview({kind: "audit", request} as Job, {state: "succeeded"} as Attempt)).toBe(true);
-    expect(canReview({kind: "listing", request} as Job, {state: "succeeded"} as Attempt)).toBe(false);
+  it("发布结果类别有对应的中文说明", () => {
     expect(categoryNames.already_done).toContain("未重复提交");
     expect(categoryNames.auth_failed).toContain("凭证");
   });
 });
 
 describe("任务历史安全展示", () => {
-  it("当前应用状态不显示成本次提交通过", () => {
-    const r = {scope: "application", state: "unknown", application_state: "approved"} as ReviewStatus;
-    expect(reviewTitle(r)).toBe("本次提交：无法确认审核结果");
-    expect(reviewTitle(r)).not.toContain("审核通过");
-    expect(reviewTitle({...r, scope: "submission", state: "approved"})).toBe("审核状态：审核通过");
-    expect(reviewTitle(null)).toBe("审核状态：等待查询");
-  });
-  it("审核与上传状态分开，只有正式提交成功才能查询", () => {
-    const j = {kind: "publish", request: {dry_run: false}} as Job;
-    expect(canReview(j, {state: "succeeded"} as Attempt)).toBe(true);
-    expect(canReview(j, {state: "failed"} as Attempt)).toBe(false);
-    expect(canReview({...j, kind: "diagnose"}, {state: "succeeded"} as Attempt)).toBe(false);
-    expect(canReview({...j, request: {...j.request, dry_run: true}}, {state: "succeeded"} as Attempt)).toBe(false);
-    expect(reviewNames.approved).toBe("审核通过");
-    expect(reviewNames.rejected).toBe("审核驳回");
-    expect(reviewNames.unsupported).toBe("不支持审核查询");
-  });
-  it("诊断及旧历史缺少安装包时不抛异常", () => {
-    expect(taskPackageName({ packages: null } as Request, "domestic")).toBe("");
-    expect(taskPackageName({} as Request, "overseas")).toBe("");
-    expect(taskPackageName({ packages: {} } as Request, "domestic")).toBe("");
-    expect(taskPackageName({ packages: { overseas: { path: "a.aab", package_name: "com.global" } } } as Request, "overseas")).toBe("com.global");
-  });
   it("提交过的预检查不再提供确认入口，无论提交是否成功", () => {
     const pre = { id: "pre", kind: "publish", request: { dry_run: true, preflight_id: "" } } as Job;
     expect(preflightSubmitted("pre", [pre])).toBe(false);

@@ -90,6 +90,14 @@ func TestDemoProgressFailureRetryAndCredentialCleanup(t *testing.T) {
 	if live.State != "partial_failed" || live.Attempts[0].State != "succeeded" || live.Attempts[1].State != "failed" || live.Attempts[2].State != "succeeded" {
 		t.Fatal("wrong simulated store results", live)
 	}
+	review := live.Attempts[0].Review
+	if review == nil || s.auditInterval != 5*time.Second {
+		t.Fatal("demo audit was not enabled with the five-second interval", review, s.auditInterval)
+	}
+	due, err := time.Parse(time.RFC3339Nano, review.NextCheckAt)
+	if err != nil || due.After(time.Now()) {
+		t.Fatal("demo did not schedule the first check immediately", due, err)
+	}
 	if progress.Load() == 0 {
 		t.Fatal("no simulated byte progress emitted")
 	}

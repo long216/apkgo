@@ -24,6 +24,8 @@ func NewDemoService(dir, repository string, emit func(string, any)) (*Service, e
 	if err != nil {
 		return nil, err
 	}
+	s.auditInitialDelay = 0
+	s.auditInterval = 5 * time.Second
 	s.engine = demoEngine{delay: 200 * time.Millisecond, auditCounts: &sync.Map{}}
 	if err := s.seedDemo(repository); err != nil {
 		s.Close()
@@ -277,24 +279,6 @@ func (e demoEngine) Diagnose(ctx context.Context, j apkgo.DiagnoseJob) (*apkgo.D
 			probe.Status, probe.Detail = "fail", "【模拟】凭证无效，把 DEMO_FAIL 改成 DEMO_OK 后重试"
 		}
 		result.Stores = append(result.Stores, apkgo.StoreReport{Store: name, Supported: true, Probes: []store.Probe{probe}})
-	}
-	return result, nil
-}
-func (e demoEngine) FetchListing(ctx context.Context, job apkgo.ListingJob) (*apkgo.ListingReport, error) {
-	if err := demoWait(ctx, e.delay*4); err != nil {
-		return nil, err
-	}
-	result := &apkgo.ListingReport{Package: job.Package}
-	for _, name := range job.Stores {
-		supported := baseStore(name) == "huawei" || baseStore(name) == "honor" || baseStore(name) == "oppo" || baseStore(name) == "vivo" || baseStore(name) == "tencent"
-		row := apkgo.ListingStoreResult{Supported: supported}
-		row.Store = name
-		if supported {
-			row.Brief = "【模拟】应用介绍"
-			row.Description = "【模拟】这是本地演示资料，未访问商店，可修改后验证发布表单。"
-			row.Notes = []string{"演示模式不下载图片，真实模式按商店能力读取并保存图片。"}
-		}
-		result.Stores = append(result.Stores, row)
 	}
 	return result, nil
 }

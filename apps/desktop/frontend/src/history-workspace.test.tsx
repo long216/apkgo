@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import React from "react";
 import { afterEach, beforeEach, describe,expect,it,vi } from "vitest";
 import { cleanup,fireEvent,render,screen,waitFor } from "@testing-library/react";
 import { HistoryWorkspace } from "./HistoryWorkspace";
@@ -123,8 +122,7 @@ describe("任务历史按需加载",()=>{
     await waitFor(()=>expect(api).toHaveBeenCalledWith("SetAuditWatching","live",attempt.store,true));
   });
   it("列表只读摘要，展开保留参数与操作，不显示执行过程",async()=>{
-    const created=vi.fn();
-    render(<HistoryWorkspace {...props} onTaskCreated={created}/>);
+    render(<HistoryWorkspace {...props}/>);
     await screen.findByText("测试应用");
     expect(api.mock.calls.some(c=>c[0]==="HistoryDetails")).toBe(false);
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -133,7 +131,9 @@ describe("任务历史按需加载",()=>{
     expect(screen.queryByText(/\d+ 个任务/)).toBeNull();
     expect(screen.queryByText("读取商店资料")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:/测试应用/}));
-    await screen.findByText("查看任务参数");
+    fireEvent.click(await screen.findByText("查看任务参数"));
+    expect(screen.getByText("修复问题")).toBeTruthy();
+    expect(screen.queryByText(/超时.*秒|正常审核后上架/)).toBeNull();
     expect(api.mock.calls.filter(c=>c[0]==="HistoryDetails")).toHaveLength(1);
     expect(screen.queryByText(/查看执行过程/)).toBeNull();
     expect(document.querySelector(".history-timeline")).toBeNull();
@@ -141,12 +141,28 @@ describe("任务历史按需加载",()=>{
     expect(screen.queryByRole("button",{name:/重试失败账号/})).toBeNull();
     expect(screen.queryByRole("columnheader",{name:"操作"})).toBeNull();
     expect(screen.getAllByRole("columnheader")).toHaveLength(4);
-    expect(screen.getByRole("button",{name:/重试 huawei/}).closest("td")).toBe(screen.getByText("提交成功后可查询").closest("td"));
+    expect(screen.queryByText("提交成功后可查询")).toBeNull();
+    expect(screen.getByRole("button",{name:/重试 huawei/}).closest("td")?.cellIndex).toBe(3);
     fireEvent.click(screen.getByRole("button",{name:/重试 huawei/}));
     await waitFor(()=>expect(api).toHaveBeenCalledWith("RetryHistory","root",[attempt.store]));
-    expect(created).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button",{name:/测试应用/}).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("查看任务参数")).toBeTruthy();
+  });
+  it.each([undefined, "2026-10-20T12:30:00Z"])("只展示实际配置的定时上架时间（%s）", async releaseTime => {
+    const detail = { ...record, request: { ...record.request, notes: "", packages: null, release_time: releaseTime } };
+    const impl = api.getMockImplementation()!;
+    api.mockImplementation((method: string, ...args: unknown[]) => method === "HistoryDetails" ? Promise.resolve([detail]) : impl(method, ...args));
+    render(<HistoryWorkspace {...props} />);
+    fireEvent.click(await screen.findByRole("button", {name: /测试应用/}));
+    if (releaseTime) {
+      fireEvent.click(await screen.findByText("查看任务参数"));
+      expect(screen.getByText(`定时上架 ${new Date(releaseTime).toLocaleString()}`)).toBeTruthy();
+      expect(screen.queryByText(/超时.*秒/)).toBeNull();
+    } else {
+      await waitFor(() => expect(api).toHaveBeenCalledWith("HistoryDetails", "root"));
+      await waitFor(() => expect(screen.queryByText("正在加载任务参数…")).toBeNull());
+      expect(screen.queryByText("查看任务参数")).toBeNull();
+    }
   });
   it("分页请求仅请求当前页，切换后没有旧详情残留",async()=>{
     render(<HistoryWorkspace {...props}/>);
@@ -158,18 +174,16 @@ describe("任务历史按需加载",()=>{
   });
   it("首次预检查也提供确认，正式提交沿用完整原参数",async()=>{
     currentItem={...item,kind:"preflight",state:"succeeded",preflight_id:"pre",accounts:[{...item.accounts[0],preflight_id:"pre",preflight_only:true,attempt:{...item.accounts[0].attempt,state:"succeeded",error:""}}]};
-    const pre={...record,id:"pre",state:"succeeded",request:{...record.request,dry_run:true,listing:{description:"历史资料"}}};
+    const pre={...record,id:"pre",state:"succeeded",request:{...record.request,dry_run:true}};
     api.mockImplementation(async(method:string)=>method==="QueryHistory"?{total:1,items:[currentItem]}:method==="HistoryDetails"?[pre]:true);
-    const created=vi.fn();
-    render(<HistoryWorkspace {...props} onTaskCreated={created}/>);
+    render(<HistoryWorkspace {...props}/>);
     await screen.findByText("测试应用");
     fireEvent.click(screen.getByRole("button",{name:/测试应用/}));
     expect(screen.queryByRole("button",{name:"确认正式提交"})).toBeNull();
     const submit=await screen.findByRole("button",{name:/提交 huawei/});
     expect(submit.closest("td")?.cellIndex).toBe(3);
     fireEvent.click(submit);
-    await waitFor(()=>expect(api).toHaveBeenCalledWith("StartPublish",{...pre.request,stores:[attempt.store],listing:undefined,dry_run:false,preflight_id:"pre"}));
-    expect(created).toHaveBeenCalledTimes(1);
+    await waitFor(()=>expect(api).toHaveBeenCalledWith("StartPublish",{...pre.request,stores:[attempt.store],dry_run:false,preflight_id:"pre"}));
     expect(screen.getByRole("button",{name:/测试应用/}).getAttribute("aria-expanded")).toBe("true");
   });
   it("最后一列展示驳回原因及脚本警告，不改变成功提交结果",async()=>{

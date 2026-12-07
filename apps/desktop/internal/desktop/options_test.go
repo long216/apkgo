@@ -60,7 +60,7 @@ func TestMultipleAccountsUseCoreWithoutResultOrProgressCollisions(t *testing.T) 
 	}
 	seen := map[string]bool{}
 	for _, r := range result.Results {
-		if !r.Success || r.Store == "script" || len(r.Listing) != 1 {
+		if !r.Success || r.Store == "script" || len(r.Listing) != 0 {
 			t.Fatal("lost account/listing result", r)
 		}
 		seen[r.Store] = true
@@ -84,6 +84,12 @@ func TestMultipleAccountsUseCoreWithoutResultOrProgressCollisions(t *testing.T) 
 	for _, sc := range s.Schemas() {
 		if strings.HasPrefix(sc.Name, adapterPrefix) {
 			t.Fatal("internal adapter exposed")
+		}
+		for _, field := range sc.UIFields {
+			switch field.Key {
+			case "timeout", "before", "after":
+				t.Fatalf("%s account form exposes %s", sc.Name, field.Key)
+			}
 		}
 	}
 }
@@ -302,29 +308,4 @@ func TestLegacyIndependentAuditIsNotAttributedToSubmission(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("independent query did not run")
-}
-
-func TestDemoListingReadUsesNoRealNetworkAndReturnsReusableFields(t *testing.T) {
-	s, p, _ := fixture(t)
-	s.engine = demoEngine{}
-	p.Channels = []Channel{{Store: "huawei.one", Credentials: map[string]string{"client_id": "DEMO", "client_secret": "DEMO"}}, {Store: "googleplay.two"}}
-	if _, err := s.SaveProfile(p); err != nil {
-		t.Fatal(err)
-	}
-	id, err := s.StartListing(p.ID, "com.demo", []string{"huawei.one", "googleplay.two"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	j := waitJob(t, s, id)
-	if j.State != "succeeded" || j.ListingResult == nil || len(j.ListingResult.Stores) != 2 {
-		t.Fatal(j)
-	}
-	for _, row := range j.ListingResult.Stores {
-		if row.Store == "huawei.one" && (!row.Supported || row.Fields.Brief == "") {
-			t.Fatal(row)
-		}
-		if row.Store == "googleplay.two" && row.Supported {
-			t.Fatal("demo invented unsupported reader")
-		}
-	}
 }

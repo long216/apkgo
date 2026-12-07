@@ -6,13 +6,11 @@ import type { Job, Schema } from "./types";
 import { taskTypes } from "./ui";
 import { auditOutcome, confirmationJob, currentRetryNames, emptyHistoryQuery, historyState, historyPhase, historyReasons, outcomeCounts } from "./history-model";
 import type { HistoryPage, HistoryQuery, HistorySummary } from "./history-model";
-import { hasListingChanges } from "./listing-ui";
 import { packageVersion } from "./package-ui";
 
-export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refresh, onTaskCreated, resetToken = 0 }: {
+export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refresh, resetToken = 0 }: {
   enabled: boolean; schemas: Schema[]; busy: boolean; active: boolean;
   perform: (fn:()=>Promise<void>)=>Promise<void>; refresh:()=>Promise<void>;
-  onTaskCreated?:()=>void;
   resetToken?:number;
 }) {
   const [query,setQuery]=useState<HistoryQuery>(emptyHistoryQuery);
@@ -65,7 +63,6 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
   async function retry(h:HistorySummary,names:string[]) {
     await call("RetryHistory",h.id,names);
     setQuery(old=>({...old,keep_id:h.id}));
-    onTaskCreated?.();
   }
   async function confirm(h:HistorySummary,store:string,preflightID:string) {
     // Load fresh full parameters before displaying the native confirmation.
@@ -73,20 +70,22 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
     const pre=confirmationJob(latest,preflightID);
     if(!pre)throw new Error("预检查状态已改变，请刷新记录");
     if(!pre.request.stores.includes(store))throw new Error("此账号不在预检查范围内，请刷新记录");
+    if(pre.request.listing)throw new Error("此预检查含旧版商店资料，请在新建任务中重新预检查");
     const pkg=pre.request.packages?.[pre.request.bindings[store]];
     if(!await call<boolean>("Confirm",`确认正式提交「${pre.profile_name}」的此账号？\n\n${label(store)} · ${store}\n${pkg?.package_name || ""}\n${pkg?.path || ""}\n更新说明：${pre.request.notes}\n上架：${pre.request.release_time?new Date(pre.request.release_time).toLocaleString():"正常审核后上架"}\n\n仅提交此账号。将重新检查安装包和凭证。发布钩子及自定义脚本会执行本地命令；提交完成不代表审核通过。`))return;
-    await call("StartPublish",{...pre.request,stores:[store],listing:undefined,dry_run:false,preflight_id:pre.id});
+    await call("StartPublish",{...pre.request,stores:[store],dry_run:false,preflight_id:pre.id});
     setQuery(old=>({...old,keep_id:h.id}));
-    onTaskCreated?.();
   }
   return <section className="history-workspace">
+    <div className="history-controls">
     <div className="history-quick" role="group" aria-label="任务快捷筛选">
       {([['','全部'],['active','执行中'],['confirm','待确认'],['attention','需处理'],['watching','监听中'],['other','其他记录']] as const).map(([key,title])=>{
         const selected=key==="other"?query.kind==="other":query.kind!=="other" && query.quick===key;
         return <button key={key} aria-pressed={selected} className={selected?"current":""} onClick={()=>update({quick:key==="other"?"":key,kind:key==="other"?"other":""})}>{title}</button>;
       })}
     </div>
-    <div className="history-refresh"><button className="text-button" disabled={loading} onClick={()=>setVersion(v=>v+1)}>{loading?"更新中…":"刷新"}</button></div>
+    <button className="text-button" disabled={loading} onClick={()=>setVersion(v=>v+1)}>{loading?"更新中…":"刷新"}</button>
+    </div>
     {error && <p className="error" role="alert">{error}</p>}
     {[...(page.retained?[page.retained]:[]),...page.items].map(h=>{
       const expanded=h.id===open;
@@ -105,7 +104,7 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
             <strong>商店当前结果</strong>
             {h.active_id && <button disabled={busy || h.cancelling} onClick={()=>run(async()=>{await call("CancelPublish",h.active_id);})}>{h.cancelling?"正在取消":"取消任务"}</button>}
           </div>
-          <div className="table-scroll"><table className="history-results"><thead><tr><th>商店 / 账号</th><th>包名 / 版本</th><th>{h.kind==="audit"?"查询执行":"提交 / 检查"}</th><th>审核与操作</th></tr></thead><tbody>{h.accounts.map(row=>{
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="各商店任务结果"><table className="history-results"><thead><tr><th>商店 / 账号</th><th>包名 / 版本</th><th>{h.kind==="audit"?"查询执行":"提交 / 检查"}</th><th>审核与操作</th></tr></thead><tbody>{h.accounts.map(row=>{
             const a=row.attempt,r=a.review;
             const preflightID=row.preflight_id;
             const checkOnly=row.preflight_only || h.kind==="preflight";
@@ -124,7 +123,12 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
                   {check.state==="running" && check.total>0 && <progress aria-label={`${a.store} 重试预检查进度`} value={check.bytes} max={check.total}/>}
                 </div>}
               </td>
-              <td className="history-audit-cell">{r?<><span>{wasUnsupportedPlayReview(a,published)?"可重新查询":auditOutcome(a)}</span><small>{r.checking?"正在查询":r.pending?"等待刷新":r.watching?"监听中":"未监听"}{r.checked_at?` · ${new Date(r.checked_at).toLocaleString()}`:""}</small></>:<span className="hint">{h.kind==="publish" || checkOnly?(!checkOnly && a.state==="succeeded"?"尚未查询":"提交成功后可查询"):"不适用"}</span>}
+              <td className="history-audit-cell">
+                {r ? <>
+                  <span>{wasUnsupportedPlayReview(a,published) ? "可重新查询" : auditOutcome(a)}</span>
+                  <small>{r.checking ? "正在查询" : r.pending ? "等待刷新" : r.watching ? "监听中" : "未监听"}
+                    {r.checked_at && ` · ${new Date(r.checked_at).toLocaleString()}`}</small>
+                </> : published && <span className="hint">尚未查询</span>}
                 {!!reasons.length && <div className="history-reasons">{reasons.map(reason=><small className="field-error" key={reason}>{reason}</small>)}</div>}
                 <AuditActions key={row.job_id} jobID={row.job_id} attempt={a} published={published} busy={busy} run={run} />
                 {preflightID ? <div className="actions"><button className="primary" disabled={busy || active || !!h.active_id} aria-label={`提交 ${label(a.store)} · ${a.account || a.store}`} onClick={()=>run(()=>confirm(h,a.store,preflightID))}>提交</button></div> : h.kind==="publish" && retryNames.includes(a.store) && <div className="actions"><button disabled={busy || active || !!h.active_id} aria-label={`重试 ${label(a.store)} · ${a.account || a.store}`} title="仅重试此账号，先预检查，再确认提交" onClick={()=>run(()=>retry(h,[a.store]))}>重试</button></div>}
@@ -132,18 +136,27 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
             </tr>;
           })}</tbody></table></div>
           {detailsLoading && !records.length && <p className="hint">正在加载任务参数…</p>}
-          {!!records.length && <>
-            <details className="history-parameters"><summary>查看任务参数</summary>{(()=>{const original=[...records].reverse().find(j=>j.kind==="publish" && !j.request.dry_run) || records[records.length-1];return <div>
-              {Object.entries(original.request.packages || {}).map(([region,p])=><p key={region}><strong>{region==="domestic"?"国内包":"海外包"}</strong> · {p?.package_name}<small className="file-path">{p?.path || "无安装包"}</small></p>)}
-              {original.request.notes && <><h4>更新说明</h4><pre>{original.request.notes}</pre></>}
-              <p className="hint">超时 {original.request.timeout_seconds} 秒{original.kind==="publish" && ` · 上架 ${original.request.release_time?new Date(original.request.release_time).toLocaleString():"正常审核后上架"} · 资料 ${hasListingChanges(original.request.listing || {})?"包含随版本提交的资料":"不修改"}`}</p>
-              {hasListingChanges(original.request.listing || {}) && <details><summary>随版本提交的资料 JSON</summary><pre>{JSON.stringify(original.request.listing,null,2)}</pre></details>}
-            </div>;})()}</details>
-          </>}
+          {!!records.length && (() => {
+            const original = [...records].reverse().find(j => j.kind === "publish" && !j.request.dry_run) || records[records.length - 1];
+            const { request } = original;
+            const packages = Object.entries(request.packages || {});
+            const releaseTime = original.kind === "publish" ? request.release_time : undefined;
+            if (!packages.length && !request.notes && !releaseTime && !request.listing && !original.listing_result) return null;
+            return <details className="history-parameters">
+              <summary>查看任务参数</summary>
+              <div>
+                {packages.map(([region, p]) => <p key={region}><strong>{region === "domestic" ? "国内包" : "海外包"}</strong> · {p?.package_name}<small className="file-path">{p?.path || "无安装包"}</small></p>)}
+                {request.notes && <><h4>更新说明</h4><pre>{request.notes}</pre></>}
+                {releaseTime && <p className="hint">定时上架 {new Date(releaseTime).toLocaleString()}</p>}
+                {request.listing && <details><summary>随版本提交的资料 JSON</summary><pre>{JSON.stringify(request.listing, null, 2)}</pre></details>}
+                {original.listing_result && <details><summary>历史资料读取结果</summary><pre>{JSON.stringify(original.listing_result, null, 2)}</pre></details>}
+              </div>
+            </details>;
+          })()}
         </div>}
       </section>;
     })}
-    {!loading && !page.items.length && !page.retained && <div className="empty">没有符合条件的任务。诊断与旧资料读取记录可在“其他记录”中查看。</div>}
-    <div className="history-pagination"><button disabled={loading || query.offset===0} onClick={()=>setQuery(old=>({...old,offset:Math.max(0,old.offset-old.limit),keep_id:undefined}))}>上一页</button><span>{Math.floor(query.offset/query.limit)+1} / {Math.max(1,Math.ceil(page.total/query.limit))}</span><button disabled={loading || query.offset+query.limit>=page.total} onClick={()=>setQuery(old=>({...old,offset:old.offset+old.limit,keep_id:undefined}))}>下一页</button></div>
+    {!loading && !error && !page.items.length && !page.retained && <div className="empty">没有符合条件的任务。</div>}
+    {(page.total > query.limit || query.offset > 0) && <div className="history-pagination"><button disabled={loading || query.offset===0} onClick={()=>setQuery(old=>({...old,offset:Math.max(0,old.offset-old.limit),keep_id:undefined}))}>上一页</button><span>{Math.floor(query.offset/query.limit)+1} / {Math.max(1,Math.ceil(page.total/query.limit))}</span><button disabled={loading || query.offset+query.limit>=page.total} onClick={()=>setQuery(old=>({...old,offset:old.offset+old.limit,keep_id:undefined}))}>下一页</button></div>}
   </section>;
 }

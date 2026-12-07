@@ -8,10 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"apkgo-desktop/internal/desktop"
-	"github.com/KevinGong2013/apkgo/v4/pkg/listing"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -48,11 +46,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.startupErr = err
 	if err == nil && a.service != nil {
-		interval := 5 * time.Minute
-		if a.demo {
-			interval = 5 * time.Second
-		}
-		a.service.StartAuditMonitor(interval)
+		a.service.StartAuditMonitor(0)
 		settings, settingsErr := a.service.Settings()
 		if settingsErr == nil {
 			a.closeToTray.Store(settings.CloseToTray)
@@ -245,24 +239,6 @@ func (a *App) StartPublish(r desktop.PublishRequest) (string, error) {
 	}
 	return a.service.Start(r)
 }
-func (a *App) Diagnose(id, name string) (string, error) {
-	if err := a.ready(); err != nil {
-		return "", err
-	}
-	return a.service.Diagnose(id, name)
-}
-func (a *App) GetJob(id string) (desktop.Job, error) {
-	if err := a.ready(); err != nil {
-		return desktop.Job{}, err
-	}
-	return a.service.GetJob(id)
-}
-func (a *App) ListJobs() ([]desktop.Job, error) {
-	if err := a.ready(); err != nil {
-		return nil, err
-	}
-	return a.service.ListJobs(), nil
-}
 func (a *App) QueryHistory(q desktop.HistoryQuery) (desktop.HistoryPage, error) {
 	if err := a.ready(); err != nil {
 		return desktop.HistoryPage{}, err
@@ -293,12 +269,6 @@ func (a *App) CancelPublish(id string) error {
 	}
 	return a.service.Cancel(id)
 }
-func (a *App) RetryStores(id string, names []string) (string, error) {
-	if err := a.ready(); err != nil {
-		return "", err
-	}
-	return a.service.Retry(id, names)
-}
 func (a *App) RefreshAudit(id, name string) error {
 	if err := a.ready(); err != nil {
 		return err
@@ -323,15 +293,21 @@ func (a *App) GetSettings() (desktop.Settings, error) {
 	}
 	return a.service.Settings()
 }
-func (a *App) SaveSettings(v desktop.Settings) error {
+func (a *App) SetCloseToTray(enabled bool) error {
 	if err := a.ready(); err != nil {
 		return err
 	}
-	if err := a.service.SaveSettings(v); err != nil {
+	if err := a.service.SetCloseToTray(enabled); err != nil {
 		return err
 	}
-	a.closeToTray.Store(v.CloseToTray)
+	a.closeToTray.Store(enabled)
 	return nil
+}
+func (a *App) SaveFeishuWebhook(url string) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.service.SaveFeishuWebhook(url)
 }
 func (a *App) TestFeishuWebhook(url string) error {
 	if err := a.ready(); err != nil {
@@ -358,34 +334,9 @@ func (a *App) ImportCredential() (string, error) {
 	b, err := os.ReadFile(path)
 	return string(b), err
 }
-func (a *App) Platform() string { return runtime.GOOS }
 func (a *App) DiagnosePackage(id, name, pkg string) (string, error) {
 	if err := a.ready(); err != nil {
 		return "", err
 	}
 	return a.service.DiagnosePackage(id, name, pkg)
-}
-func (a *App) ChooseImages() ([]string, error) {
-	return wruntime.OpenMultipleFilesDialog(a.ctx, wruntime.OpenDialogOptions{Title: "选择图片（可多选，顺序可在表单调整）", Filters: []wruntime.FileFilter{{DisplayName: "图片", Pattern: "*.png;*.jpg;*.jpeg;*.webp"}}})
-}
-func (a *App) ImagePreview(path string) (string, error) {
-	return desktop.ImagePreview(path)
-}
-func (a *App) ImportText() (string, error) {
-	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{Title: "导入更新说明 / 描述", Filters: []wruntime.FileFilter{{DisplayName: "文本", Pattern: "*.txt;*.md"}}})
-	if err != nil || path == "" {
-		return "", err
-	}
-	return desktop.ReadTextFile(path)
-}
-func (a *App) ImportListing() (*listing.File, error) {
-	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{Title: "导入商店资料 JSON", Filters: []wruntime.FileFilter{{DisplayName: "商店资料 JSON", Pattern: "*.json"}}})
-	if err != nil || path == "" {
-		return nil, err
-	}
-	ls, err := desktop.ImportListingJSON(path)
-	if err != nil {
-		return nil, fmt.Errorf("资料文件格式错误或引用文件不可读取")
-	}
-	return ls, nil
 }

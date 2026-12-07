@@ -3,9 +3,10 @@ import { call } from "./api";
 import logoURL from "../../build/logo.svg";
 import "./credential-help.css";
 import { CredentialEditor } from "./CredentialEditor";
+import { CheckAttempts, PublishPreflight } from "./PublishPreflight";
+import { ReleaseSchedule, emptySchedule, releaseDate, scheduleIssue } from "./ReleaseSchedule";
 import { HistoryWorkspace } from "./HistoryWorkspace";
-import { AuditActions } from "./AuditActions";
-import { packageMetadataSummary, packageVersion, requiresPackageName } from "./package-ui";
+import { packageMetadataSummary, requiresPackageName } from "./package-ui";
 import { publicationIssue, summaryAccounts, taskState, taskTypes, taskType } from "./ui";
 import {
   accepts,
@@ -14,14 +15,8 @@ import {
   defaultBindings,
   regionNames,
   regions,
-  retryable,
-  taskPackageName,
   preflightSubmitted,
-  canReview,
-  reviewNames,
-  reviewTitle,
-  wasUnsupportedPlayReview,
-  baseStore, categoryNames,
+  baseStore,
 } from "./types";
 import type {
   Profile,
@@ -31,25 +26,11 @@ import type {
   Request,
   Job,
   Region,
+  Channel,
 } from "./types";
 
-const stateNames: Record<string, string> = {
-  running: "正在执行",
-  succeeded: "提交完成",
-  partial_failed: "部分失败",
-  failed: "失败",
-  cancelled: "已取消",
-  interrupted: "已中断",
-  queued: "等待执行",
-};
-const phaseNames: Record<string, string> = {
-  auth: "认证",
-  uploading: "上传安装包",
-  upload: "上传安装包",
-  publishing: "提交发布",
-  polling: "等待商店处理",
-  validating: "校验",
-};
+const defaultReleaseNotes = "优化部分细节,提升用户体验。";
+
 type Page = "profiles" | "publish" | "jobs" | "settings";
 export default function App() {
   const [page, setPage] = useState<Page>("publish");
@@ -57,33 +38,36 @@ export default function App() {
   const [summaries, setSummaries] = useState<Summary[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [publishProfile, setPublishProfile] = useState<Profile | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(defaultReleaseNotes);
   const [selected, setSelected] = useState<string[]>([]);
   const [packages, setPackages] = useState(emptyPackages);
   const [bindings, setBindings] = useState<Record<string, Region>>({});
-  const [timeout, setTimeout] = useState(600);
   const [preflight, setPreflight] = useState("");
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const preflightButton = useRef<HTMLButtonElement>(null);
   const [info, setInfo] = useState<Partial<Record<Region, PackageInfo>>>({});
   const [dataDir, setDataDir] = useState("");
   const [demo, setDemo] = useState(false);
-  const [release, setRelease] = useState("");
+  const [schedule, setSchedule] = useState(emptySchedule);
+  const release = releaseDate(schedule);
   const [diagnosticPackage, setDiagnosticPackage] = useState("");
   const [dirty, setDirty] = useState(false);
   const [diagnoses, setDiagnoses] = useState<Record<string, string>>({});
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [defaultTimeout, setDefaultTimeout] = useState(600);
   const [savedTimeout, setSavedTimeout] = useState(600);
   const [closeToTray, setCloseToTray] = useState(true);
-  const [savedCloseToTray, setSavedCloseToTray] = useState(true);
   const [feishuWebhook, setFeishuWebhook] = useState("");
   const [savedFeishuWebhook, setSavedFeishuWebhook] = useState("");
   const trackedJobs = useRef<string[]>([]);
   trackedJobs.current = [preflight, ...Object.values(diagnoses)].filter(Boolean);
   const workspaceRefresh = useRef(0);
+  const attemptedDefaultProfile = useRef<string | undefined>(undefined);
+  const firstProfileID = summaries[0]?.id;
   async function refresh() {
     const seq = ++workspaceRefresh.current;
     const [p, j] = await Promise.all([
@@ -110,11 +94,8 @@ export default function App() {
     perform(async () => {
       setSchemas(await call("Schemas"));
       const settings = await call<{ timeout_seconds: number; close_to_tray?: boolean; feishu_webhook_url?: string }>("GetSettings");
-      setTimeout(settings.timeout_seconds);
-      setDefaultTimeout(settings.timeout_seconds);
       setSavedTimeout(settings.timeout_seconds);
       setCloseToTray(settings.close_to_tray ?? true);
-      setSavedCloseToTray(settings.close_to_tray ?? true);
       setFeishuWebhook(settings.feishu_webhook_url ?? "");
       setSavedFeishuWebhook(settings.feishu_webhook_url ?? "");
       setDataDir(await call("DataDirectory"));
@@ -136,72 +117,42 @@ export default function App() {
     refresh().catch(e => setError(String(e)));
   }, [preflight, diagnoses]);
   useEffect(() => {
-    const off = window.runtime?.EventsOn(
-      "job.progress",
-      (ev: {
-        job_id: string;
-        store: string;
-        phase: string;
-        bytes: number;
-        total: number;
-      }) => {
-        setJobs((old) =>
-          old.map((j) =>
-            j.id === ev.job_id
-              ? {
-                  ...j,
-                  attempts: j.attempts.map((a) =>
-                    a.store === ev.store
-                      ? {
-                          ...a,
-                          phase: ev.phase,
-                          bytes: ev.bytes,
-                          total: ev.total,
-                        }
-                      : a,
-                  ),
-                }
-              : j,
-          ),
-        );
-      },
-    );
-    return () => off?.();
-  }, []);
+    if (page !== "publish" || publishProfile || !firstProfileID) {
+      attemptedDefaultProfile.current = undefined;
+      return;
+    }
+    if (busy || attemptedDefaultProfile.current === firstProfileID) return;
+
+    attemptedDefaultProfile.current = firstProfileID;
+    void perform(() => selectPublishProfile(firstProfileID));
+  }, [page, publishProfile, firstProfileID, busy]);
+
   async function navigate(next: Page, force = false) {
     if (!force && !await mayLeave()) return;
-    setRelease(""); setDiagnosticPackage("");
+    setDiagnosticPackage("");
     setProfile(null);
     setExpandedAccounts({});
-    setInfo({});
-    setPackages(emptyPackages());
-    setBindings({});
-    setSelected([]);
-    setPreflight("");
+    setPreflightOpen(false);
     setPage(next);
     setError("");
     setNotice("");
     setDirty(false);
     setDiagnoses({});
-    setTimeout(savedTimeout);
-    setDefaultTimeout(savedTimeout);
-    setCloseToTray(savedCloseToTray);
     setFeishuWebhook(savedFeishuWebhook);
   }
   async function mayLeave() {
-    const publishEdited = page === "publish" && !!profile && (regions.some(r => packages[r].path) || !!notes.trim() || !!release);
-    const settingsEdited = page === "settings" && (defaultTimeout !== savedTimeout || closeToTray !== savedCloseToTray || feishuWebhook !== savedFeishuWebhook);
-    return (!dirty && !publishEdited && !settingsEdited) || await call<boolean>("Confirm", settingsEdited ? "设置尚未保存，离开将丢弃修改。是否继续？" : page === "profiles" ? "有未保存的配置修改，离开将丢弃这些修改。是否继续？" : "离开将清空本次发布表单（任务记录仍保留）。是否继续？");
+    const webhookEdited = page === "settings" && webhookChanged;
+    return (!dirty && !webhookEdited) || await call<boolean>("Confirm", webhookEdited ? "Webhook 地址尚未保存，离开将丢弃修改。是否继续？" : "有未保存的配置修改，离开将丢弃这些修改。是否继续？");
   }
   async function showCreatedTask() {
     // Only task creation resets history; ordinary navigation keeps its filters.
+    resetPublishDraft(null);
     setHistoryRevision(v => v + 1);
     await navigate("jobs", true);
     await refresh();
   }
   function update(p: Profile) {
     setProfile(p);
-    setPreflight("");
     setDirty(true);
   }
   function addChannel(name: string) {
@@ -215,267 +166,221 @@ export default function App() {
       if (!current || current.channels.some(c => baseStore(c.store) === name)) return current;
       return { ...current, channels: [...current.channels, { store: name, account: "", credentials: {} }] };
     });
-    setPreflight("");
     setDirty(true);
     setExpandedAccounts(old => ({ ...old, [name]: true }));
-  }
-  async function unselectStore(name: string) {
-    if (!profile) return;
-    const accounts = profile.channels.filter(c => baseStore(c.store) === name);
-    if (!accounts.length) return;
-    if ((profile.id || accounts.some(c => c.account.trim() || Object.values(c.credentials).some(Boolean))) &&
-        !await call<boolean>("Confirm", `取消选择${label(name)}将从当前表单移除该商店的 ${accounts.length} 个账号及已填写的凭证。保存配置后才会修改本地数据库。是否继续？`)) return;
-    setProfile(current => current ? { ...current, channels: current.channels.filter(c => baseStore(c.store) !== name) } : current);
-    setExpandedAccounts(old => Object.fromEntries(Object.entries(old).filter(([store]) => baseStore(store) !== name)));
-    setPreflight("");
-    setDirty(true);
   }
   async function exportProfiles(ids: string[]) {
     if (!await call<boolean>("Confirm", "导出文件包含明文密钥、私钥和账号凭证，请妥善保管，不要公开分享。是否继续导出已保存的配置？")) return;
     const path = await call<string>("ExportProfiles", ids);
     if (path) setNotice(`配置已导出：${path}`);
   }
-  async function load(id: string, next: Page) {
-    if (!await mayLeave()) return false;
-    setRelease(""); setDiagnosticPackage("");
-    const p = await call<Profile>(next === "publish" ? "PublishProfile" : "EditProfile", id);
-    setProfile(p);
-    setExpandedAccounts({});
-    setSelected(p.channels.map((c) => c.store));
-    setPreflight("");
-    setInfo({});
+  function resetPublishDraft(next: Profile | null) {
+    setPublishProfile(next);
+    setSelected(next?.channels.map(c => c.store) || []);
+    setBindings(defaultBindings(next?.channels || []));
     setPackages(emptyPackages());
-    setBindings(next === "publish" ? defaultBindings(p.channels) : {});
-    setNotes("");
-    setPage(next);
-    setDirty(false);
-    setDiagnoses({});
-    return true;
+    setInfo({});
+    setNotes(defaultReleaseNotes);
+    setSchedule(emptySchedule);
+    setPreflight("");
+  }
+  async function selectPublishProfile(id: string) {
+    if (!id || publishProfile?.id === id) return;
+    const hasDraft = regions.some(r => packages[r].path) || notes !== defaultReleaseNotes || schedule.enabled;
+    if (hasDraft && !await call<boolean>("Confirm", "切换商店配置会清空当前发布草稿，是否继续？")) return;
+    resetPublishDraft(await call<Profile>("PublishProfile", id));
+  }
+  async function saveAccountProfile(edited: Profile) {
+    const id = await call<string>("SaveProfile", edited);
+    if (publishProfile?.id === id) {
+      const channels = edited.channels.map(({store, account}) => ({store, account, credentials: {}}));
+      const names = new Set(channels.map(c => c.store));
+      setPublishProfile({id, name: edited.name, channels});
+      setSelected(selected.filter(store => names.has(store)));
+      setBindings({...defaultBindings(channels), ...Object.fromEntries(Object.entries(bindings).filter(([store]) => names.has(store)))});
+      setPreflight("");
+    }
+    return id;
   }
   async function choose(region: Region) {
     const path = await call<string>("ChoosePackage");
-    if (!path || !profile) return;
+    if (!path || !publishProfile) return;
     const p = structuredClone(packages);
     const metadata = await call<PackageInfo>("ParsePackage", path);
     setInfo((old) => ({ ...old, [region]: metadata }));
     p[region] = { path, package_name: metadata.info.package };
-    setSelected((old) => old.filter((store) => bindings[store] !== region || accepts(schemaFor(store)!, metadata.kind)));
+    setSelected(old => old.filter(store => {
+      if (bindings[store] !== region) return true;
+      const schema = schemaFor(store);
+      return !!schema && accepts(schema, metadata.kind);
+    }));
     setPackages(p);
     setPreflight("");
   }
   function request(dry: boolean): Request {
+    const issue = scheduleIssue(schedule);
+    if (issue) throw new Error(issue);
     return {
-      profile_id: profile!.id,
+      profile_id: publishProfile!.id,
       packages,
       bindings,
       stores: selected,
       notes,
-      timeout_seconds: timeout,
+      timeout_seconds: savedTimeout,
       dry_run: dry,
       preflight_id: dry ? "" : preflight,
-      release_time: release ? new Date(release).toISOString() : "",
+      release_time: release?.toISOString() || "",
     };
   }
   const pre = jobs.find((j) => j.id === preflight);
   const ready = pre?.state === "succeeded" && !preflightSubmitted(pre.id, jobs);
+  const preflightRunning = pre?.state === "running" || (!!preflight && !pre);
   const active = jobs.find((j) => j.kind !== "audit" && j.state === "running");
   const schemaFor = (name: string) => schemas.find((s) => s.name === baseStore(name));
   const label = (name: string) => schemaFor(name)?.label || name;
-  const publishIssue = publicationIssue(selected, bindings, packages, notes, timeout);
-  function packagesEditor() {
-    return (
-      <div className="grid">
-        {regions.map((region) => (
-          <section className="card" key={region}>
-            <h3>{regionNames[region]}</h3>
-            <label>
-              安装包
-              <div className="inline">
-                <input
-                  value={packages[region].path}
-                  readOnly
-                  placeholder="选择本地 APK / AAB / APP / HAP"
-                />
-                <button disabled={busy} onClick={() => perform(() => choose(region))}>
-                  {packages[region].path ? "更换文件" : "选择文件"}
-                </button>
-              </div>
-            </label>
-            {packages[region].path ? <label>
-              {requiresPackageName(info[region]) ? "包名（AAB 解析失败，请手动填写）" : "包名（从安装包解析）"}
-              <input value={packages[region].package_name} readOnly={!requiresPackageName(info[region])} placeholder="com.example.app" onChange={e => { setPackages(old => ({ ...old, [region]: { ...old[region], package_name: e.target.value } })); setPreflight(""); }} />
-            </label> : <p className="hint">选择本地文件后显示包名和版本信息。</p>}
-            {info[region] && (
-              <p className="hint">
-                {info[region]!.kind.toUpperCase()} ·{" "}
-                {packageMetadataSummary(info[region]!)}
-                <br />
-                {info[region]!.abis?.join(", ")}
-                {info[region]!.size_bytes ? ` · ${(info[region]!.size_bytes! / 1024 / 1024).toFixed(1)} MB` : ""}
-              </p>
-            )}
-            {info[region]?.metadata_warning && <p className="field-error" role="status">{info[region]!.metadata_warning}</p>}
-          </section>
-        ))}
-      </div>
-    );
+  const notesRequiredBy = [...new Set(selected.filter(name => schemaFor(name)?.requires_release_notes).map(label))];
+  const notesRequirements = notesRequiredBy.map(store => `${store} 必填`);
+  if (selected.some(name => baseStore(name) === "xiaomi")) notesRequirements.push("小米更新版本时必填");
+  const unsupportedScheduleStores = [...new Set(selected
+    .filter(name => baseStore(name) !== "googleplay" && !schemaFor(name)?.scheduled)
+    .map(label))];
+  const unsupportedScheduleNotice = unsupportedScheduleStores.length
+    ? `${unsupportedScheduleStores.join("、")} 不支持定时，将立即发布。` : "";
+  const googlePlayPublishingNotice = selected.some(name => baseStore(name) === "googleplay")
+    ? "Google Play 将根据发布概览的配置发布。" : "";
+  const publishIssue = publicationIssue(selected, bindings, packages, notes, savedTimeout, notesRequiredBy) || scheduleIssue(schedule);
+  const activeIssue = active ? "已有任务正在执行，请等待完成" : "";
+  const preflightAction = ready ? "查看预检查结果" : preflightRunning ? "查看预检查进度"
+    : pre ? "重新预检查" : "执行预检查";
+  const usedPackages = new Set(selected.map(store => packages[bindings[store]]?.path).filter(Boolean));
+  const webhookChanged = feishuWebhook !== savedFeishuWebhook;
+
+  function openPreflight() {
+    setError("");
+    setPreflightOpen(true);
+    if (ready || preflightRunning) return;
+    setPreflight("");
+    void perform(async () => {
+      setPreflight(await call<string>("StartPublish", request(true)));
+    });
   }
-  function jobCard(j: Job) {
-    const failed = j.attempts.filter(retryable);
-    return (
-      <section className="card" key={j.id}>
-        <div className="row">
-          <div>
-            <h3>
-              {j.profile_name}{" "}
-              <span className="tag">
-                {taskTypes[taskType(j)] || j.kind}
-              </span>
-            </h3>
-            <p className="hint">
-              {new Date(j.created_at).toLocaleString()} · {j.request.notes}
-            </p>
-          </div>
-          <span className={`status ${j.state}`}>
-            {taskState(j)}
-          </span>
-        </div>
-        {j.error && <p className="error">{j.error}</p>}
-        <div className="attempts">
-          {j.attempts.map((a) => (
-            <div className="attempt" key={a.store}>
-              <div className="attempt-heading">
-                <div className="attempt-identity"><strong>{label(a.store)}</strong>
-                <span className="attempt-account">
-                  {j.kind === "publish" ? `${regionNames[a.region]} · ` : ""}{a.account || a.store}
-                </span></div>
-                <span className={`status ${a.state}`}>
-                  {a.state === "succeeded" &&
-                  (j.request.dry_run || j.kind !== "publish")
-                    ? "检查完成"
-                    : stateNames[a.state]}
-                </span>
+
+  function dismissPreflight() {
+    // A rejected submission can require a fresh check even if the form did not change.
+    if (ready && error) setPreflight("");
+    setError("");
+    setPreflightOpen(false);
+  }
+  function packageGroups(channels: Channel[]) {
+    const initialBindings = defaultBindings(channels);
+    const unassigned = channels.filter(channel => !bindings[channel.store]);
+
+    function accountRow(channel: Channel) {
+      const { store } = channel;
+      const storeLabel = label(store);
+      const account = channel.account || store;
+      const region = bindings[store];
+      const kind = region ? info[region]?.kind : undefined;
+      const schema = schemaFor(store);
+      const compatible = !kind || (!!schema && accepts(schema, kind));
+      const checked = selected.includes(store);
+
+      return <div className="package-account-row" key={store}>
+        <label>
+          <input type="checkbox" aria-label={`选择发布账号 ${storeLabel} · ${account}`}
+            checked={checked} disabled={!compatible && !checked} onChange={e => {
+              const enabled = e.target.checked;
+              setSelected(old => enabled ? [...old, store] : old.filter(name => name !== store));
+              setPreflight("");
+            }} />
+          <strong>{storeLabel}</strong>
+          {account !== storeLabel && <small title={account}>{account}</small>}
+        </label>
+        {!compatible && <small className="field-error">包类型不支持</small>}
+        {!initialBindings[store] && <select aria-label={`${storeLabel} · ${account} 使用的安装包`}
+          value={region || ""} onChange={e => {
+            const next = e.target.value as Region;
+            setBindings(old => ({ ...old, [store]: next }));
+            const nextKind = info[next]?.kind;
+            if (nextKind && (!schema || !accepts(schema, nextKind))) {
+              setSelected(old => old.filter(name => name !== store));
+            }
+            setPreflight("");
+          }}>
+          <option value="" disabled>选择安装包</option>
+          {regions.map(r => <option key={r} value={r}>{regionNames[r]}</option>)}
+        </select>}
+      </div>;
+    }
+
+    return <>
+      <div className="grid package-grid">
+        {regions.map(region => {
+          const metadata = info[region];
+          const summary = metadata ? packageMetadataSummary(metadata) : "";
+          const packagePath = packages[region].path;
+          const group = channels.filter(channel => bindings[channel.store] === region);
+          return (
+            <section className="card package-group" key={region} aria-labelledby={`package-heading-${region}`}>
+              <div className="package-group-header">
+                <h3 id={`package-heading-${region}`}>{regionNames[region]}</h3>
+                <span className="hint">{group.length} 个账号</span>
               </div>
-              <p className="hint attempt-metadata">
-                <span>包名 <code>{taskPackageName(j.request, a.region) || "未指定"}</code></span>
-                {a.track && <span>提交轨道 {a.track}</span>}
-                {(phaseNames[a.phase] || a.phase) && <span>阶段 {phaseNames[a.phase] || a.phase}</span>}
-                {a.duration_ms > 0 && <span>耗时 {(a.duration_ms / 1000).toFixed(1)} 秒</span>}
-              </p>
-              {a.total > 0 && (
-                <>
-                  <progress value={a.bytes} max={a.total} />
-                  <span className="hint">
-                    {" "}
-                    {Math.min(100, Math.round((a.bytes / a.total) * 100))}%
-                  </span>
-                </>
-              )}
-              {a.state === "running" && a.total > 0 && a.bytes >= a.total && <p className="hint">上传完成，等待商店响应；尚未确认提交成功。</p>}
-              {a.error && <pre>{a.error}</pre>}
-              {a.hook_warnings?.map((warning, i) => <p className="error" key={i}>{warning}</p>)}
-              {a.category && <p className="hint">结果分类：{categoryNames[a.category] || a.category}</p>}
-              {!!a.listing?.length && <p className="hint">已同步资料：{a.listing.map(f => ({ brief: "简介", description: "描述", icon: "图标", screenshots: "截图" })[f] || f).join("、")}</p>}
-              {a.external_id && (
-                <p className="hint">提交编号：{a.external_id}</p>
-              )}
-              {canReview(j, a) && (
-                <div className="review-box">
-                  <div className="row">
-                    <strong>{j.kind === "audit" ? `当前应用：${reviewNames[a.review?.state || "pending"] || "状态未知"}` : wasUnsupportedPlayReview(a,true) ? "可重新查询" : reviewTitle(a.review)}</strong>
-                    <span className="hint">{a.review?.checking ? "正在查询" : a.review?.pending ? "等待刷新" : a.review?.watching ? "自动监听中" : "未监听"}</span>
+              <div className="package-group-body">
+                <div className="package-file">
+                  <div className="package-file-info">
+                    {packagePath
+                      ? <strong className="package-filename" title={packagePath}>{packagePath.split(/[\\/]/).pop()}</strong>
+                      : <span className="hint">选择本地 APK / AAB / APP / HAP</span>}
+                    {summary && <p className="hint package-metadata" title={summary}>{summary}</p>}
                   </div>
-                  {a.review?.detail && !wasUnsupportedPlayReview(a,j.kind==="publish") && <p>{a.review.detail}</p>}
-                  {a.review?.scope === "application" && <p className="hint">当前应用状态：{reviewNames[a.review.application_state || "unknown"] || "状态未知"}（{j.kind === "audit" ? "按包名查询" : "不代表本次提交"}）{a.review.application_detail && ` · ${a.review.application_detail}`}</p>}
-                  {a.review?.error && <p className="error">查询失败：{a.review.error}（不影响上传结果）</p>}
-                  {(a.review?.version_name || !!a.review?.version_code) && <p className="hint">商店返回版本：{packageVersion(a.review.version_name,a.review.version_code)}</p>}
-                  <p className="hint">
-                    {a.review?.checked_at ? `上次查询：${new Date(a.review.checked_at).toLocaleString()}` : "尚未查询；提交完成不代表审核通过。"}
-                    {a.review?.watching && a.review.next_check_at && ` · 下次：${new Date(a.review.next_check_at).toLocaleString()}`}
-                  </p>
-                  <AuditActions jobID={j.id} attempt={a} published={j.kind==="publish"} busy={busy}
-                    run={action => perform(async () => {
-                      await action();
-                      await refresh();
-                    })} />
+                  <button onClick={() => perform(() => choose(region))}>{packagePath ? "更换文件" : "选择文件"}</button>
                 </div>
-              )}
-              {j.kind === "publish" && !j.request.dry_run && j.state !== "running" && retryable(a) && (
-                <button disabled={busy || !!active} onClick={() => perform(async () => {
-                  await call("RetryStores", j.id, [a.store]);
-                  setNotice(`正在为 ${label(a.store)} 重新预检查，检查完成后确认提交。`);
-                  await refresh();
-                })}>只重试此商店（先检查）</button>
-              )}
-            </div>
-          ))}
+                {requiresPackageName(metadata) && <label className="package-manual-name">
+                  包名（AAB 解析失败，请手动填写）
+                  <input
+                    value={packages[region].package_name}
+                    placeholder="com.example.app"
+                    onChange={e => {
+                      const packageName = e.target.value;
+                      setPackages(old => ({ ...old, [region]: { ...old[region], package_name: packageName } }));
+                      setPreflight("");
+                    }}
+                  />
+                </label>}
+                {metadata?.metadata_warning && <p className="field-error" role="status">{metadata.metadata_warning}</p>}
+                <div className="package-accounts">
+                  {group.length > 0 ? <>
+                    <h4>发布到</h4>
+                    {group.map(accountRow)}
+                  </> : <p className="hint">此分组没有商店账号</p>}
+                </div>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      {unassigned.length > 0 && <section className="card package-unassigned">
+        <h3>未分组账号</h3>
+        {unassigned.map(accountRow)}
+      </section>}
+    </>;
+  }
+  function checkResult(job: Job) {
+    return (
+      <section className="card">
+        <div className="row">
+          <h3>{taskTypes[taskType(job)]}</h3>
+          <span className={`status ${job.state}`}>{taskState(job)}</span>
         </div>
-        {j.request.release_time && <p className="hint">商店定时上架：{new Date(j.request.release_time).toLocaleString()}（不支持的商店立即发布）</p>}
-        {j.listing_result && <div>
-          <h4>读取结果</h4>
-          {j.listing_result.file && <p className="hint">本地资料：{j.listing_result.file}</p>}
-          {j.listing_result.stores.map(row => <details key={row.store}><summary>{label(row.store)} · {row.store} · {row.supported ? row.error || "读取完成" : "暂不支持读取"}</summary>
-            <p>{row.fields.brief}</p><pre>{row.fields.description}</pre><p className="hint">图标：{row.fields.icon || "未读取"} · 截图 {row.fields.screenshots?.length || 0} 张</p>{row.notes?.map((n, i) => <p className="hint" key={i}>{n}</p>)}
-          </details>)}
-        </div>}
-        <div className="actions">
-          {j.state === "running" && (
-            <button
-              disabled={j.cancelling}
-              onClick={() =>
-                perform(async () => {
-                  await call("CancelPublish", j.id);
-                  await refresh();
-                })
-              }
-            >
-              取消任务
-            </button>
-          )}
-          {j.kind === "publish" &&
-            j.state !== "running" &&
-            !j.request.dry_run &&
-            failed.length > 0 && (
-              <button
-                onClick={() =>
-                  perform(async () => {
-                    const id = await call<string>(
-                      "RetryStores",
-                      j.id,
-                      failed.map((a) => a.store),
-                    );
-                    setPreflight(id);
-                    setNotice(
-                      "正在为失败商店重新预检查。检查完成后点击确认提交。",
-                    );
-                    await refresh();
-                  })
-                }
-              >
-                重试全部失败商店（先检查）
-              </button>
-            )}
-          {j.parent_id && j.request.dry_run && j.state === "succeeded" && !preflightSubmitted(j.id, jobs) && (
-            <button
-              className="primary"
-              disabled={!!active || busy}
-              onClick={() =>
-                perform(async () => {
-                  if (!await call<boolean>("Confirm", "预检查通过，确认正式提交？配置中的发布钩子和自定义脚本会执行本地命令；定时及资料参数沿用原任务。"))
-                    return;
-                  await call("StartPublish", {
-                    ...j.request,
-                    dry_run: false,
-                    preflight_id: j.id,
-                  });
-                  await refresh();
-                })
-              }
-            >
-              确认重试提交
-            </button>
-          )}
-        </div>
+        {job.error && <p className="error">{job.error}</p>}
+        <CheckAttempts attempts={job.attempts} label={label} />
+        {job.state === "running" && (
+          <button disabled={busy || job.cancelling} onClick={() => perform(async () => {
+            await call("CancelPublish", job.id);
+            await refresh();
+          })}>取消任务</button>
+        )}
       </section>
     );
   }
@@ -486,7 +391,7 @@ export default function App() {
           <img className="brand-logo" src={logoURL} alt="shengshu 标志" />
           <span className="brand-caption">应用发布工作台</span>
         </div>
-        <nav>
+        <nav aria-label="工作台导航">
           {(
             [
               ["publish", "新建任务"],
@@ -499,7 +404,11 @@ export default function App() {
               className={page === key ? "current" : ""}
               disabled={busy}
               key={key}
-              onClick={() => perform(() => navigate(key))}
+              aria-current={page === key ? "page" : undefined}
+              onClick={() => {
+                if (page === key) return;
+                return perform(() => navigate(key));
+              }}
             >
               {name}
             </button>
@@ -510,37 +419,45 @@ export default function App() {
           <small>账号与历史保存在这台电脑</small>
         </div>
       </aside>
-      <main>
+      <main className={page === "publish" ? "publish-page" : undefined}>
         <header>
-          <div>
-            <h1>
+          <h1>
+            {
               {
-                {
-                  profiles: "商店配置",
-                  publish: "新建任务",
-                  jobs: "任务与历史",
-                  settings: "设置",
-                }[page]
-              }
-            </h1>
-            <p className="subtitle">
-              {{ publish: "选择安装包与商店账号，预检查后确认发布。", profiles: "管理商店账号与凭证，安装包在每次发布时选择。", jobs: "查看发布结果与审核状态。", settings: "管理发布默认值、配置导入导出和本地数据。" }[page]}
-            </p>
+                profiles: "商店配置",
+                publish: "新建任务",
+                jobs: "任务与历史",
+                settings: "设置",
+              }[page]
+            }
+          </h1>
+          <div className="page-header-actions">
+            {page === "publish" && summaries.length > 0 && <>
+              <div className="publish-profile-select">
+                <select aria-label="商店配置" disabled={busy} value={publishProfile?.id || ""} onChange={e => {
+                  const id = e.target.value;
+                  return perform(() => selectPublishProfile(id));
+                }}>
+                  <option disabled value="">选择商店配置</option>
+                  {summaries.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                </select>
+              </div>
+            </>}
+            {active && (
+              <button disabled={busy} onClick={() => perform(() => navigate("jobs"))}>
+                查看正在执行的任务 →
+              </button>
+            )}
           </div>
-          {active && (
-            <button onClick={() => perform(() => navigate("jobs"))}>
-              查看正在执行的任务 →
-            </button>
-          )}
         </header>
         {demo && <div className="notice demo-banner"><strong>演示模式 · 不会真实上传</strong><details><summary>演示说明</summary><p>使用独立测试数据库，发布、诊断、审核均为模拟。测试 APK 位于 {dataDir}/演示安装包；失败账号把 DEMO_FAIL 改成 DEMO_OK 后可重试成功。审核每 5 秒查询，华为模拟通过、小米模拟驳回，Google Play 按本次提交的轨道和版本号模拟审核。</p></details></div>}
-        {error && (
+        {error && !preflightOpen && (
           <div role="alert" className="error banner">
             {error}
             <button onClick={() => setError("")}>关闭</button>
           </div>
         )}
-        {notice && <div className="notice banner">{notice}</div>}
+        {notice && <div role="status" className="notice banner">{notice}</div>}
         {page === "profiles" && !profile && (
           <>
             <div className="actions">
@@ -559,7 +476,7 @@ export default function App() {
                   {p.accounts?.length ? <p className="hint">{summaryAccounts(p.accounts, schemas)}</p> : null}
                 </div>
                 <div className="actions">
-                  <button disabled={busy} onClick={() => perform(() => load(p.id, "profiles"))}>
+                  <button disabled={busy} onClick={() => perform(async () => setProfile(await call<Profile>("EditProfile", p.id)))}>
                     编辑
                   </button>
                   <button
@@ -573,6 +490,7 @@ export default function App() {
                           )
                         ) {
                           await call("DeleteProfile", p.id);
+                          if (publishProfile?.id === p.id) resetPublishDraft(null);
                           await refresh();
                         }
                       })
@@ -606,13 +524,13 @@ export default function App() {
             </section>
             <section className="card profile-accounts">
             <div className="profile-accounts-heading">
-              <div><h3>商店与账号 <span className="tag">{profile.channels.length} 个账号</span></h3><p className="hint">点击商店选择或取消选择；在下方展开账号填写凭证。</p></div>
+              <div><h3>商店与账号 <span className="tag">{profile.channels.length} 个账号</span></h3><p className="hint">点击商店添加账号，点击已选商店展开该商店的账号凭证。</p></div>
             </div>
             <div className="profile-store-picker" role="group" aria-label="选择要添加的商店">
               {schemas.filter(s => s.name !== "script").map(s => {
                 const accounts = profile.channels.filter(c => baseStore(c.store) === s.name);
                 const chosen = accounts.length > 0;
-                return <button key={s.name} className={chosen ? "is-selected" : ""} aria-pressed={chosen} aria-label={chosen ? `${s.label}（已选中）` : `添加${s.label}`} aria-controls={chosen ? accounts.map(c => `profile-account-${c.store}`).join(" ") : undefined} onClick={() => chosen ? perform(() => unselectStore(s.name)) : addChannel(s.name)}><strong>{s.label}</strong><span aria-hidden="true">{chosen ? "✓" : "＋"}</span></button>;
+                return <button key={s.name} className={chosen ? "is-selected" : ""} aria-expanded={chosen ? accounts.every(c => !!expandedAccounts[c.store]) : undefined} aria-label={chosen ? `${s.label}（已选中）` : `添加${s.label}`} aria-controls={chosen ? accounts.map(c => `profile-account-${c.store}`).join(" ") : undefined} onClick={() => addChannel(s.name)}><strong>{s.label}</strong><span aria-hidden="true">{chosen ? "✓" : "＋"}</span></button>;
               })}
               {!schemas.length && <p className="hint">正在加载可用商店…</p>}
             </div>
@@ -625,16 +543,16 @@ export default function App() {
                   <h3>{label(c.store)} <span className="tag">{c.store}</span></h3>
                   <button
                     className="danger"
-                    onClick={() =>
-                      update({
-                        ...profile,
-                        channels: profile.channels.filter(
-                          (_, i) => i !== index,
-                        ),
-                      })
-                    }
+                    onClick={() => {
+                      update({ ...profile, channels: profile.channels.filter(channel => channel.store !== c.store) });
+                      setDiagnoses(old => {
+                        const next = { ...old };
+                        delete next[c.store];
+                        return next;
+                      });
+                    }}
                   >
-                    移除
+                    移除账号
                   </button>
                 </div>
                 <div className="grid">
@@ -657,7 +575,7 @@ export default function App() {
                   disabled={busy || !!active}
                   onClick={() =>
                     perform(async () => {
-                      const id = await call<string>("SaveProfile", profile);
+                      const id = await saveAccountProfile(profile);
                       setProfile({ ...profile, id }); setDirty(false);
                       const task = await call<string>("DiagnosePackage", id, c.store, diagnosticPackage.trim());
                       setDiagnoses(old => ({ ...old, [c.store]: task }));
@@ -667,7 +585,7 @@ export default function App() {
                 >
                   保存并诊断凭证
                 </button>
-                {diagnoses[c.store] && jobs.find(j => j.id === diagnoses[c.store]) && <div className="diagnostic-result">{jobCard(jobs.find(j => j.id === diagnoses[c.store])!)}</div>}
+                {diagnoses[c.store] && jobs.find(j => j.id === diagnoses[c.store]) && <div className="diagnostic-result">{checkResult(jobs.find(j => j.id === diagnoses[c.store])!)}</div>}
                 </div>
               </details>
             ))}
@@ -681,7 +599,7 @@ export default function App() {
                 disabled={busy}
                 onClick={() =>
                   perform(async () => {
-                    await call("SaveProfile", profile);
+                    await saveAccountProfile(profile);
                     await navigate("profiles", true);
                     await refresh();
                     setNotice("配置已保存");
@@ -694,222 +612,144 @@ export default function App() {
             </footer>
           </fieldset>
         )}
-        {page === "publish" && (
-          <fieldset className="workspace-form" disabled={busy}>
-            <section className={`card publish-start ${profile ? "has-profile" : ""}`}>
-              <div className="publish-start-heading">
-                <div>
-                  <h3>{profile ? "已选商店配置" : "先选择商店配置"}</h3>
-                  <p>{profile ? `已配置 ${profile.channels.length} 个账号，下面选择本次安装包与目标商店。` : summaries.length ? "使用已保存的商店账号，安装包在本次发布时选择。" : "还没有商店配置，先添加商店账号和凭证。"}</p>
-                </div>
-                <button className={!summaries.length ? "primary" : ""} onClick={() => perform(async () => {
+        {(page === "publish" || publishProfile) && (
+          <div className="publish-form" hidden={page !== "publish"}>
+            <fieldset className="workspace-form" disabled={busy}>
+              {!summaries.length && <section className="card row">
+                <h3>选择商店配置</h3>
+                <button className="primary" onClick={() => perform(async () => {
                   await navigate("profiles");
-                  if (!summaries.length) { setProfile(emptyProfile()); setDirty(false); }
-                })}>{summaries.length ? "管理配置" : "＋ 创建配置"}</button>
-              </div>
-              {!!summaries.length && <div className="publish-profile-grid" role="radiogroup" aria-label="商店配置">
-                {summaries.map(p => <label key={p.id} className={`publish-profile-card ${profile?.id === p.id ? "is-selected" : ""}`}>
-                  <input type="radio" name="publish-profile" value={p.id} aria-label={p.name} checked={profile?.id === p.id} onChange={() => perform(async () => { if (profile?.id !== p.id) await load(p.id, "publish"); })} />
-                  <strong>{p.name}</strong>
-                  <span>{p.channels} 个账号</span>
-                  {!!p.accounts?.length && <small title={summaryAccounts(p.accounts, schemas)}>{summaryAccounts(p.accounts, schemas)}</small>}
-                </label>)}
-              </div>}
-            </section>
-            {profile && (
-              <>
-                {packagesEditor()}
-                <section className="card">
-                  <div className="row"><h3>目标商店与账号</h3><span className="hint">已选 {selected.length} 个账号 · 默认绑定可手动切换</span></div>
-                  <div className="channel-options publish-account-grid">
-                    {profile.channels.map((c) => {
-                      const region = bindings[c.store];
-                      const kind = region ? info[region]?.kind : undefined;
-                      const compatible =
-                        !kind || accepts(schemaFor(c.store)!, kind);
-                      return (
-                        <div
-                          className={`channel-option ${selected.includes(c.store) ? "is-selected" : ""} ${compatible ? "" : "disabled"}`}
-                          key={c.store}
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`选择发布账号 ${label(c.store)} · ${c.account || c.store}`}
-                            checked={selected.includes(c.store)}
-                            disabled={!compatible && !selected.includes(c.store)}
-                            onChange={(e) => {
-                              setSelected((old) =>
-                                e.target.checked
-                                  ? [...old, c.store]
-                                  : old.filter((n) => n !== c.store),
-                              );
-                              setPreflight("");
-                            }}
-                          />
-                          <div className="channel-account">
-                            <strong>{label(c.store)}</strong>
-                            <small>
-                              {c.account || c.store}
-                              <br />
-                              {(region && packages[region].package_name) ||
-                                "尚未填写包名"}
-                              {!compatible && " · 包类型不支持"}
-                            </small>
-                          </div>
-                          <select
-                            disabled={busy}
-                            aria-label={`${label(c.store)}本次使用的安装包`}
-                            value={region || ""}
-                            onChange={(e) => {
-                              const next = e.target.value as Region;
-                              setBindings((old) => ({ ...old, [c.store]: next }));
-                              const nextKind = info[next]?.kind;
-                              if (nextKind && !accepts(schemaFor(c.store)!, nextKind))
-                                setSelected((old) => old.filter((name) => name !== c.store));
-                              setPreflight("");
-                            }}
-                          >
-                            <option value="">选择本次安装包</option>
-                            {regions.map((r) => <option key={r} value={r}>{regionNames[r]}</option>)}
-                          </select>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-                <section className="card">
-                  <h3>更新说明</h3>
-                  <label>
-                    本次版本更新内容
+                  setProfile(emptyProfile());
+                  setDirty(false);
+                })}>＋ 创建配置</button>
+              </section>}
+              {publishProfile && (
+                <>
+                  {packageGroups(publishProfile.channels)}
+                  <section className="card">
+                    <h3 className="release-notes-heading">
+                      <label htmlFor="publish-notes">更新说明</label>
+                      {notesRequirements.length > 0 && <small id="publish-notes-requirements">{notesRequirements.join("，")}</small>}
+                    </h3>
                     <textarea
-                      rows={4}
+                      id="publish-notes"
+                      aria-describedby={notesRequirements.length ? "publish-notes-requirements" : undefined}
+                      rows={2}
+                      required={notesRequiredBy.length > 0}
                       placeholder="描述此次版本更新内容"
                       value={notes}
-                      onChange={(e) => {
+                      onChange={e => {
                         setNotes(e.target.value);
                         setPreflight("");
                       }}
                     />
-                  </label>
-                </section>
-                <details className="card advanced"><summary>高级发布选项 <span className="hint">{release ? "已设置定时上架 · " : ""}定时上架与超时</span></summary>
-                <section>
-                  <h3>定时上架</h3>
-                  <label>上架时间（可选）<input type="datetime-local" value={release} onChange={e => { setRelease(e.target.value); setPreflight(""); }} /></label>
-                  <p className="hint">现在上传并提交审核，由支持的商店安排未来上架；不是电脑届时再上传。不支持的商店会立即发布。</p>
-                  {release && selected.filter(n => !schemaFor(n)?.scheduled).length > 0 && <p className="error">这些账号不支持定时，将立即发布：{selected.filter(n => !schemaFor(n)?.scheduled).map(label).join("、")}</p>}
-                </section>
-                  <label>
-                    任务超时（秒）
-                    <input
-                      type="number"
-                      min={1}
-                      max={86400}
-                      value={timeout}
-                      onChange={(e) => {
-                        setTimeout(Number(e.target.value));
-                        setPreflight("");
-                      }}
-                    />
-                  </label>
-                </details>
-                {pre && jobCard(pre)}
-                {ready && <section className="card publish-review"><h3>发布前最终核对</h3><p className="hint">配置：{profile.name} · 以下为本次实际提交参数，不展示密钥。</p><div className="table-scroll"><table><thead><tr><th>商店 / 账号</th><th>安装包</th><th>包名 / 版本</th></tr></thead><tbody>{selected.map(store => { const region = bindings[store]; const account = profile.channels.find(c => c.store === store); const metadata = info[region]; return <tr key={store}><td>{label(store)}<small>{account?.account || store}</small></td><td>{regionNames[region]}<small>{packages[region].path.split(/[\\/]/).pop()}</small></td><td>{packages[region].package_name}<small>{packageVersion(metadata?.info.version_name, metadata?.info.version_code)}</small></td></tr>; })}</tbody></table></div><p className="hint">上架：{release ? new Date(release).toLocaleString() : "商店正常审核后上架"} · 超时：{timeout} 秒</p><details><summary>本次更新说明</summary><pre>{notes}</pre></details><p className="hint">提交完成不代表审核通过。已配置的发布钩子和自定义脚本会执行本地命令。</p></section>}
-                <footer className="publish-footer">
-                  <div className="publish-summary"><strong>已选 {selected.length} 个账号 · 使用 {new Set(selected.map(s => bindings[s]).filter(Boolean)).size} 个安装包</strong><p className="hint" role="status">{busy ? "正在处理，请稍候…" : active ? "已有任务正在执行，请等待完成" : publishIssue || (ready ? "预检查通过，可以确认正式发布" : pre?.state === "failed" || pre?.state === "partial_failed" ? "预检查失败，请查看上方结果" : "填写完成，请执行预检查")}</p></div>
-                  <div>
-                  <p className="hint">
-                    预检查会验证凭证和安装包，可能访问商店认证接口；不会执行正式上传。
+                  </section>
+                  <ReleaseSchedule value={schedule} onChange={next => { setSchedule(next); setPreflight(""); }}
+                    channelNotice={unsupportedScheduleNotice + googlePlayPublishingNotice} />
+                </>
+              )}
+            </fieldset>
+            {publishProfile && (
+              <footer className="publish-footer">
+                <div className="publish-summary">
+                  <strong>已选 {selected.length} 个账号 · 使用 {usedPackages.size} 个安装包</strong>
+                  <p className="hint" role="status">
+                    {busy ? "正在处理，请稍候…" : preflightRunning ? "正在执行预检查"
+                      : activeIssue || publishIssue || (ready ? "预检查已通过" : "")}
                   </p>
-                  <div className="actions">
-                    <button
-                      disabled={busy || !!active || !!publishIssue}
-                      onClick={() =>
-                        perform(async () => {
-                          const id = await call<string>(
-                            "StartPublish",
-                            request(true),
-                          );
-                          setPreflight(id);
-                          await refresh();
-                        })
-                      }
-                    >
-                      执行预检查
-                    </button>
-                    <button
-                      className="primary"
-                      disabled={!ready || busy || !!active}
-                      onClick={() =>
-                        perform(async () => {
-                          if (
-                            !await call<boolean>("Confirm",
-                              `确认正式发布「${profile.name}」？\n\n将向 ${selected.length} 个账号提交，安装包、包名、版本和资料请以页面“发布前最终核对”为准。\n上架：${release ? new Date(release).toLocaleString() : "商店正常审核后上架"}\n\n不支持定时的商店立即发布。已配置的发布钩子和自定义脚本将执行本地命令。提交完成不代表审核通过。`,
-                            )
-                          )
-                            return;
-                          await call("StartPublish", request(false));
-                          await showCreatedTask();
-                        })
-                      }
-                    >
-                      确认并正式发布
-                    </button>
-                  </div>
-                  </div>
-                </footer>
-              </>
+                </div>
+                <button
+                  ref={preflightButton}
+                  type="button"
+                  className="primary"
+                  aria-haspopup="dialog"
+                  disabled={busy || (!ready && !preflightRunning && !!(activeIssue || publishIssue))}
+                  onClick={openPreflight}
+                >
+                  {preflightAction}
+                </button>
+              </footer>
             )}
-          </fieldset>
+          </div>
+        )}
+        {page === "publish" && preflightOpen && (
+          <PublishPreflight
+            job={pre}
+            ready={ready}
+            busy={busy}
+            error={error}
+            blockedReason={publishIssue || activeIssue}
+            metadata={info}
+            label={label}
+            channelNotice={(schedule.enabled ? unsupportedScheduleNotice : "") + googlePlayPublishingNotice}
+            demo={demo}
+            returnFocus={preflightButton}
+            onDismiss={dismissPreflight}
+            onCancel={() => perform(async () => {
+              if (pre?.state !== "running" || pre.cancelling) return;
+              await call("CancelPublish", pre.id);
+              await refresh();
+            })}
+            onPublish={() => perform(async () => {
+              if (!ready || active || publishIssue) return;
+              await call("StartPublish", request(false));
+              await showCreatedTask();
+            })}
+          />
         )}
         <div hidden={page !== "jobs"}>
           <HistoryWorkspace resetToken={historyRevision} enabled={page === "jobs"} schemas={schemas} busy={busy} active={!!active} perform={perform} refresh={refresh} />
         </div>
         {page === "settings" && (
           <>
-          <section className="card settings-card">
-            <h3>运行设置</h3>
-            <label className="background-setting"><input type="checkbox" checked={closeToTray} disabled={busy} onChange={e => setCloseToTray(e.target.checked)} /><span>关闭窗口后继续后台运行<small>关闭窗口只隐藏到 macOS 菜单栏 / Windows 系统托盘，发布任务和审核监听继续执行。可从托盘恢复窗口或退出软件；托盘不可用时不会隐藏窗口。</small></span></label>
-            <label>
-              默认任务超时（秒）
-              <input
-                type="number"
-                disabled={busy}
-                min={1}
-                max={86400}
-                value={defaultTimeout}
-                onChange={(e) => setDefaultTimeout(Number(e.target.value))}
-              />
-            </label>
-          </section>
-          <section className="card settings-card">
-            <h3>飞书通知</h3>
-            <p className="hint">审核监听首次查到明确状态或状态发生变化时发送卡片，包含商店、包名、版本及驳回原因；状态不变或查询失败时不重复通知。无法关联本次提交时，明确标注为“当前应用状态”。</p>
-            <p className="hint">正式发布结束后也会通知提交结果。审核通知失败最多尝试 3 次，提示显示在商店结果列表；不影响提交或审核结果。预检查和演示模式不自动发送。</p>
-            <p className="hint">审核通知依赖软件后台运行及该商店的审核监听；退出、关机或睡眠期间不查询，重新运行后继续监听。</p>
-            <label>飞书机器人 Webhook 地址<input type="url" autoComplete="off" spellCheck={false} disabled={busy} value={feishuWebhook} placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" onChange={e => setFeishuWebhook(e.target.value)} /></label>
-            <p className="hint">留空并保存可关闭通知。地址明文保存在本机，不随商店配置导出，请勿公开。此入口不支持签名校验；若设置了关键词，请使用“shengshu”。</p>
-            <div className="actions"><button
-              className="primary"
-              disabled={busy || !Number.isInteger(defaultTimeout) || defaultTimeout < 1 || defaultTimeout > 86400}
-              onClick={() =>
-                perform(async () => {
-                  await call("SaveSettings", { timeout_seconds: defaultTimeout, close_to_tray: closeToTray, feishu_webhook_url: feishuWebhook.trim() });
-                  setTimeout(defaultTimeout);
-                  setSavedTimeout(defaultTimeout);
-                  setSavedCloseToTray(closeToTray);
-                  setFeishuWebhook(feishuWebhook.trim());
-                  setSavedFeishuWebhook(feishuWebhook.trim());
-                  setNotice("设置已保存");
-                })
-              }
-            >
-              保存设置
-            </button><button disabled={busy || !feishuWebhook.trim()} onClick={() => perform(async () => {
-              await call("TestFeishuWebhook", feishuWebhook.trim());
-              setNotice("测试卡片已发送，请查看飞书。测试不会保存配置。");
-            })}>发送测试卡片</button></div>
-          </section>
+          <div className="card settings-card settings-preferences">
+            <section>
+              <div className="row">
+                <h3>运行设置</h3>
+                <button className="danger" disabled={busy} onClick={() => perform(() => call("RequestQuit"))}>退出软件</button>
+              </div>
+              <label className="background-setting">
+                <input type="checkbox" checked={closeToTray} disabled={busy} onChange={e => {
+                  const enabled = e.target.checked;
+                  return perform(async () => {
+                    await call("SetCloseToTray", enabled);
+                    setCloseToTray(enabled);
+                  });
+                }} />
+                <span>关闭窗口后继续后台运行<small>关闭窗口后，发布和审核监听继续运行。可从菜单栏或系统托盘重新打开。</small></span>
+              </label>
+            </section>
+            <section>
+              <h3>飞书通知</h3>
+              <p className="hint">推送发布结果和审核状态变化。留空并保存可关闭通知。</p>
+              <div className="settings-webhook-heading">
+                <label htmlFor="feishu-webhook">飞书机器人 Webhook 地址</label>
+                {webhookChanged && <span className="hint">地址尚未保存</span>}
+              </div>
+              <div className="settings-webhook">
+                <input id="feishu-webhook" type="url" autoComplete="off" spellCheck={false} disabled={busy} value={feishuWebhook} placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" onChange={e => setFeishuWebhook(e.target.value)} />
+                <button disabled={busy || !feishuWebhook.trim()} onClick={() => perform(async () => {
+                  await call("TestFeishuWebhook", feishuWebhook.trim());
+                  setNotice("测试卡片已发送，请查看飞书。测试不会保存配置。");
+                })}>发送测试卡片</button>
+                <button
+                  className="primary"
+                  disabled={busy || !webhookChanged}
+                  onClick={() =>
+                    perform(async () => {
+                      const url = feishuWebhook.trim();
+                      await call("SaveFeishuWebhook", url);
+                      setFeishuWebhook(url);
+                      setSavedFeishuWebhook(url);
+                      setNotice("飞书 Webhook 已保存");
+                    })
+                  }
+                >
+                  保存 Webhook
+                </button>
+              </div>
+            </section>
+          </div>
           <section className="card settings-card">
             <h3>配置导入与导出</h3>
             <p className="hint">JSON 配置包含商店、账号、发布钩子和明文凭证，不含安装包、发布历史或设置。导入仅支持本软件导出的 JSON 文件；仅新增、不覆盖。</p>
@@ -928,11 +768,8 @@ export default function App() {
           <section className="card settings-card">
             <h3>本地数据</h3>
             <code>{dataDir}</code>
-            <p className="hint">
-              SQLite 中保存账号凭证和历史记录。关闭窗口可继续后台运行；真正退出、电脑关机或睡眠期间不会继续执行任务。
-            </p>
+            <p className="hint">保存账号凭证和任务历史。</p>
           </section>
-          <section className="card settings-card"><h3>关于软件</h3><p>shengshu 桌面端 · 本地应用发布工作台</p><p className="hint">支持本地安装包发布、定时上架和审核监听；真正退出后不执行发布或查询。不提供商店资料同步、URL 安装包、vivo 沙箱和 HTTP 请求追踪。</p><button className="danger" disabled={busy} onClick={() => perform(async () => { await call("RequestQuit"); })}>退出软件</button></section>
           </>
         )}
       </main>

@@ -193,6 +193,7 @@ func TestRetryUsesHistoricalPackagesWithCurrentCredentials(t *testing.T) {
 }
 func TestSeparatePackagesAndPreflight(t *testing.T) {
 	s, _, req := fixture(t)
+	req.Notes = ""
 	engine := &fakeEngine{}
 	s.engine = engine
 	id, err := s.Start(req)
@@ -224,6 +225,20 @@ func TestSeparatePackagesAndPreflight(t *testing.T) {
 		t.Fatal("publish failed")
 	}
 }
+func TestOPPORequiresReleaseNotes(t *testing.T) {
+	s, profile, req := fixture(t)
+	profile.Channels = append(profile.Channels, Channel{Store: "oppo.team"})
+	if _, err := s.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	req.Stores = []string{"oppo.team"}
+	req.Bindings = map[string]string{"oppo.team": "domestic"}
+	req.Notes = " "
+	if _, err := s.Start(req); err == nil || !strings.Contains(err.Error(), "OPPO 更新说明") {
+		t.Fatalf("unexpected validation result: %v", err)
+	}
+}
+
 func TestChangedPackageInvalidatesConfirmation(t *testing.T) {
 	s, _, req := fixture(t)
 	s.engine = &fakeEngine{}

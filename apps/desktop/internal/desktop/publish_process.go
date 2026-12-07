@@ -17,7 +17,6 @@ import (
 	"github.com/KevinGong2013/apkgo/v4/pkg/apk"
 	"github.com/KevinGong2013/apkgo/v4/pkg/apkgo"
 	"github.com/KevinGong2013/apkgo/v4/pkg/config"
-	"github.com/KevinGong2013/apkgo/v4/pkg/listing"
 	"github.com/KevinGong2013/apkgo/v4/pkg/progress"
 	"github.com/KevinGong2013/apkgo/v4/pkg/store"
 	"github.com/KevinGong2013/apkgo/v4/pkg/uploader"
@@ -31,7 +30,6 @@ type publishRequest struct {
 	APKFile, APKFile64 string
 	Stores             []string
 	Notes              string
-	Listing            *listing.File
 	ReleaseTime        time.Time
 	DryRun             bool
 	Timeout            time.Duration
@@ -93,7 +91,7 @@ func RunPublishWorker(input io.Reader, output io.Writer) error {
 		stream.send(publishMessage{Type: string(uploader.EventStoreEnd), Store: r.Store, Upload: r})
 	})
 	pm := &publishProgress{stream: stream, reporters: map[string]*publishReporter{}}
-	job := apkgo.Job{Config: req.Config, APKFile: req.APKFile, APKFile64: req.APKFile64, Stores: req.Stores, Notes: req.Notes, Listing: req.Listing, ReleaseTime: req.ReleaseTime, DryRun: req.DryRun, Timeout: timeout, Progress: pm, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	job := apkgo.Job{Config: req.Config, APKFile: req.APKFile, APKFile64: req.APKFile64, Stores: req.Stores, Notes: req.Notes, ReleaseTime: req.ReleaseTime, DryRun: req.DryRun, Timeout: timeout, Progress: pm, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	job.Events = func(e uploader.Event) {
 		m := publishMessage{Type: string(e.Type), Store: e.Store, Hook: e.Hook, Upload: e.Result, Duration: e.Duration}
 		if e.Err != nil {
@@ -175,7 +173,7 @@ func publishProcess(ctx context.Context, job apkgo.Job) (*apkgo.Result, error) {
 }
 
 func runPublishProcess(ctx context.Context, command *exec.Cmd, job apkgo.Job) (*apkgo.Result, error) {
-	req := publishRequest{Config: job.Config, APKFile: job.APKFile, APKFile64: job.APKFile64, Stores: job.Stores, Notes: job.Notes, Listing: job.Listing, ReleaseTime: job.ReleaseTime, DryRun: job.DryRun, Timeout: job.Timeout}
+	req := publishRequest{Config: job.Config, APKFile: job.APKFile, APKFile64: job.APKFile64, Stores: job.Stores, Notes: job.Notes, ReleaseTime: job.ReleaseTime, DryRun: job.DryRun, Timeout: job.Timeout}
 	data, err := json.Marshal(req)
 	if err != nil || len(data) > maxAuditMessageBytes {
 		return nil, fmt.Errorf("发布参数过大或无效")
