@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -13,18 +14,20 @@ import (
 )
 
 var (
-	flagAuditStore    string
-	flagAuditFile     string
-	flagAuditPackage  string
-	flagAuditWatch    bool
-	flagAuditInterval time.Duration
+	flagAuditStore       string
+	flagAuditFile        string
+	flagAuditPackage     string
+	flagAuditVersionCode int32
+	flagAuditWatch       bool
+	flagAuditInterval    time.Duration
 )
 
 func init() {
 	rootCmd.AddCommand(auditCmd)
 	auditCmd.Flags().StringVarP(&flagAuditStore, "store", "s", "", "comma-separated store names (default: all configured)")
-	auditCmd.Flags().StringVarP(&flagAuditFile, "file", "f", "", "APK file (used to derive package name)")
+	auditCmd.Flags().StringVarP(&flagAuditFile, "file", "f", "", "APK file (used to derive package name and version code)")
 	auditCmd.Flags().StringVarP(&flagAuditPackage, "package", "p", "", "package name (overrides --file)")
+	auditCmd.Flags().Int32Var(&flagAuditVersionCode, "version-code", 0, "positive Android version code (required for Google Play unless derived from --file)")
 	auditCmd.Flags().BoolVar(&flagAuditWatch, "watch", false, "poll until every store's review resolves (or the global --timeout)")
 	auditCmd.Flags().DurationVar(&flagAuditInterval, "interval", 30*time.Second, "poll interval for --watch")
 }
@@ -36,13 +39,19 @@ var auditCmd = &cobra.Command{
 configured store — decoupled from upload. Upload now finishes at
 "submitted (审核中)"; this command polls how the review is going.
 
-Pass -f <apk> or -p <package>. With --watch it polls every --interval
+Pass -f <apk> or -p <package>. For Google Play with -p, also pass
+--version-code to query a specific build on the configured track.
+With --watch it polls every --interval
 until every store reaches a terminal state (approved / rejected /
 withdrawn) or the global --timeout elapses.`,
 	Example: `  apkgo audit -p com.example.app
   apkgo audit -f app.apk -s tencent,huawei
+  apkgo audit -s googleplay -p com.example.app --version-code 123
   apkgo audit -p com.example.app --watch --interval 1m -t 1h`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("version-code") && flagAuditVersionCode <= 0 {
+			return fmt.Errorf("--version-code must be a positive integer")
+		}
 		cfg, err := loadConfigForCmd()
 		if err != nil {
 			return err
@@ -52,10 +61,11 @@ withdrawn) or the global --timeout elapses.`,
 			stores = strings.Split(flagAuditStore, ",")
 		}
 		job := apkgo.AuditJob{
-			Config:  cfg,
-			Stores:  stores,
-			Package: flagAuditPackage,
-			APKFile: flagAuditFile,
+			Config:      cfg,
+			Stores:      stores,
+			Package:     flagAuditPackage,
+			VersionCode: flagAuditVersionCode,
+			APKFile:     flagAuditFile,
 		}
 
 		// Single-shot: one query, structured result on stdout.
@@ -74,8 +84,10 @@ withdrawn) or the global --timeout elapses.`,
 		// --watch: poll on an independent loop until every store resolves
 		// or ctx (the global --timeout) is done. Intermediate rounds print
 		// a compact line to stderr so stdout stays a single final JSON.
+		ctx, cancel := context.WithTimeout(cmd.Context(), flagTimeout)
+		defer cancel()
 		for {
-			result, err := apkgo.QueryAudit(cmd.Context(), job)
+			result, err := apkgo.QueryAudit(ctx, job)
 			if err != nil {
 				return err
 			}
@@ -85,7 +97,7 @@ withdrawn) or the global --timeout elapses.`,
 			}
 			renderAuditProgress(result)
 			select {
-			case <-cmd.Context().Done():
+			case <-ctx.Done():
 				emitAudit(result) // timed out — emit what we have
 				exitCode = 1
 				return nil
@@ -98,6 +110,14 @@ withdrawn) or the global --timeout elapses.`,
 // emitAudit writes the final structured result to stdout (json by
 // default, or a compact text table under -o text).
 func emitAudit(result *apkgo.AuditReport) {
+	// A failed version lookup has no usable status for CI. Older auditors
+	// keep their existing per-store error / exit semantics for unpinned jobs.
+	for _, row := range result.Stores {
+		kind, _, _ := strings.Cut(row.Store, ".")
+		if row.Error != "" && (flagAuditVersionCode > 0 || kind == "googleplay") {
+			exitCode = 1
+		}
+	}
 	if flagOutput == "text" {
 		renderAuditText(result)
 		return

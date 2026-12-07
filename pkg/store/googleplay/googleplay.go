@@ -39,6 +39,7 @@ func init() {
 	}, func(cfg map[string]string) (store.Store, error) {
 		return New(cfg)
 	})
+	store.RegisterAuditor("googleplay", audit)
 }
 
 // apiHost serves both the Android Publisher REST API and its media
@@ -66,6 +67,10 @@ type serviceAccountKey struct {
 }
 
 func New(cfg map[string]string) (*Store, error) {
+	return newStore(context.Background(), cfg)
+}
+
+func newStore(ctx context.Context, cfg map[string]string) (*Store, error) {
 	keyFile := cfg["json_key_file"]
 	packageName := cfg["package_name"]
 	if keyFile == "" || packageName == "" {
@@ -90,7 +95,7 @@ func New(cfg map[string]string) (*Store, error) {
 
 	// Get OAuth token
 	trace := httptrace.ForStore("googleplay", cfg)
-	token, err := getOAuthToken(trace, key)
+	token, err := getOAuthToken(ctx, trace, key)
 	if err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
 	}
@@ -235,7 +240,7 @@ func (s *Store) upload(ctx context.Context, req *store.UploadRequest) error {
 	return nil
 }
 
-func getOAuthToken(trace *httptrace.Tracer, key serviceAccountKey) (string, error) {
+func getOAuthToken(ctx context.Context, trace *httptrace.Tracer, key serviceAccountKey) (string, error) {
 	// Parse private key
 	block, _ := pem.Decode([]byte(key.PrivateKey))
 	if block == nil {
@@ -281,7 +286,8 @@ func getOAuthToken(trace *httptrace.Tracer, key serviceAccountKey) (string, erro
 	}
 	tokenClient := resty.New()
 	trace.Client(tokenClient.GetClient())
-	_, err = tokenClient.R().
+	resp, err := tokenClient.R().
+		SetContext(ctx).
 		SetFormData(map[string]string{
 			"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
 			"assertion":  jwt,
@@ -290,6 +296,9 @@ func getOAuthToken(trace *httptrace.Tracer, key serviceAccountKey) (string, erro
 		Post(tokenURI)
 	if err != nil {
 		return "", err
+	}
+	if resp.IsError() {
+		return "", fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode())
 	}
 	if tokenResp.AccessToken == "" {
 		return "", fmt.Errorf("token error: %s", tokenResp.Error)

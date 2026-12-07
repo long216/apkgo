@@ -180,11 +180,14 @@ vivo 的[沙箱环境](https://dev.vivo.com.cn/documentCenter/doc/327#s-l67kfh1m
 ```bash
 apkgo audit -p com.example.app
 apkgo audit -f app.apk -s tencent,huawei
+apkgo audit -p com.example.app -s googleplay --version-code 123
 # 持续轮询，直到每个商店都出结果（通过 / 驳回 / 撤回）或达到 -t 超时
 apkgo audit -p com.example.app --watch --interval 1m -t 1h
 ```
 
-目前支持 huawei、harmony、honor、xiaomi、oppo、vivo、meizu、tencent、samsung。
+目前支持 huawei、harmony、honor、xiaomi、oppo、vivo、meizu、tencent、samsung、googleplay。
+
+Google Play 按配置中的 `track`（默认 `production`）和整数 `versionCode` 查询。发布 AAB 后，用 `-p` 和 `--version-code` 指定包名和构建号。命中版本时，`detail` 保留 Google 的原始状态，可区分审核通过待发布（`APPROVED_NOT_PUBLISHED`）和已发布（`PUBLISHED`）。Google 的轨道接口最多返回 20 条发布记录，并排除已淘汰的记录。找不到指定构建号时，apkgo 返回 `unknown`。[Google Play 接口文档](https://developers.google.com/android-publisher/api-ref/rest/v3/applications.tracks.releases/list)
 
 ### 初始化配置
 
@@ -532,7 +535,7 @@ apkgo init          [-s store1,store2] [-c config.yaml]
 apkgo upload        -f <apk|aab|app|url> [--file64 <apk|url>] [-s stores] [-n notes] [--notes-file path]
                     [--oppo-test-desc <text>] [--release-time <RFC3339>] [--listing <file>] [--fetch-header "Name: value"] [--dry-run | --sandbox]
                     [--progress-stream] [-t timeout]
-apkgo audit         [-s stores] (-f <apk> | -p <package>) [--watch] [--interval 30s]
+apkgo audit         [-s stores] (-f <apk> | -p <package>) [--version-code <int>] [--watch] [--interval 30s]
 apkgo listing       [-s stores] (-f <apk> | -p <package>) [--out <dir>]
 apkgo doctor        [-s stores] [-f <apk> | -p <package>]
 apkgo config export --out <file>

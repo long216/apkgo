@@ -15,7 +15,7 @@ go install github.com/KevinGong2013/apkgo/v4@latest
 apkgo init [-s store1,store2] [-c config.yaml]   # Generate config file
 apkgo upload -f <apk> [flags]                     # Upload APK to stores
 apkgo doctor [-s stores] [-f apk | -p package]    # Diagnose store credentials/permissions
-apkgo audit [-f apk | -p package] [-s stores] [--watch]  # Query review (审核) status
+apkgo audit [-f apk | -p package] [-s stores] [--version-code <int>] [--watch]  # Query review (审核) status
 apkgo listing [-f apk | -p package] [-s stores] [--out dir]  # Read each store's current listing (商店资料)
 apkgo stores                                      # List stores and config schema (JSON)
 apkgo stores --configured                         # List configured store names (JSON)
@@ -31,8 +31,10 @@ on its own context like `doctor`. `--watch [--interval 30s]` loops until every
 store reaches a terminal state (approved / rejected / withdrawn) or the global
 `-t` timeout. Each store's status is normalised to a unified `state`
 (reviewing / approved / rejected / withdrawn / unknown) with the raw label in
-`detail`. Supported: **tencent, huawei, harmony, honor, vivo, oppo, samsung, meizu**
-(stores with a review-status API; others report "audit not supported").
+`detail`. Google Play requires a version code (from the APK or `--version-code`)
+and matches it on the configured track. Its `detail` preserves the Play lifecycle
+state. Supported stores include **tencent, huawei, harmony, honor, vivo, oppo,
+samsung, meizu, xiaomi, googleplay**.
 
 ## Upload flags
 

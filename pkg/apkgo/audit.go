@@ -29,6 +29,10 @@ type AuditJob struct {
 	// Package is the app to look up. Required unless APKFile is set.
 	Package string
 
+	// VersionCode identifies the submitted build for stores that support
+	// version-specific queries. Zero uses the version from APKFile, if parsed.
+	VersionCode int32
+
 	// APKFile is an alternative source for Package: when set and Package
 	// is empty, the APK is parsed (URL fetch supported via FetchHeaders)
 	// and its package name + version are used.
@@ -78,7 +82,10 @@ func QueryAudit(ctx context.Context, job AuditJob) (*AuditReport, error) {
 		return nil, fmt.Errorf("apkgo.AuditJob.Config is required")
 	}
 
-	q := store.AuditQuery{Package: job.Package}
+	if job.VersionCode < 0 {
+		return nil, fmt.Errorf("version code must be positive when specified")
+	}
+	q := store.AuditQuery{Package: job.Package, VersionCode: job.VersionCode}
 	if q.Package == "" && job.APKFile != "" {
 		paths, cleanup, err := httpx.FetchToTempBatch(ctx, []string{job.APKFile}, job.FetchHeaders)
 		if err != nil {
@@ -95,6 +102,9 @@ func QueryAudit(ctx context.Context, job AuditJob) (*AuditReport, error) {
 			info, err := parsePackage(apkPath)
 			if err != nil {
 				return nil, err
+			}
+			if job.VersionCode > 0 && info.VersionCode != job.VersionCode {
+				return nil, fmt.Errorf("requested version code %d does not match package file version code %d", job.VersionCode, info.VersionCode)
 			}
 			q.Package = info.PackageName
 			q.VersionName = info.VersionName

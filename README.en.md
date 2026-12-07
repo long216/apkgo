@@ -188,11 +188,14 @@ A successful upload only means "submitted (in review)". Query the review outcome
 ```bash
 apkgo audit -p com.example.app
 apkgo audit -f app.apk -s tencent,huawei
+apkgo audit -p com.example.app -s googleplay --version-code 123
 # Poll until every store resolves (approved / rejected / withdrawn) or -t elapses
 apkgo audit -p com.example.app --watch --interval 1m -t 1h
 ```
 
-Supported today: huawei, harmony, honor, xiaomi, oppo, vivo, meizu, tencent, samsung.
+Supported stores include huawei, harmony, honor, xiaomi, oppo, vivo, meizu, tencent, samsung and googleplay.
+
+Google Play matches the integer `versionCode` on the configured `track` (default `production`). After uploading an AAB, pass its package name with `-p` and its build number with `--version-code`. For a matching release, `detail` preserves Google's lifecycle state so callers can distinguish approval pending publication (`APPROVED_NOT_PUBLISHED`) from publication (`PUBLISHED`). Google returns up to 20 releases and excludes obsolete releases. An absent version code yields `unknown`. [Google Play release list](https://developers.google.com/android-publisher/api-ref/rest/v3/applications.tracks.releases/list)
 
 ### Initialize config
 
@@ -865,7 +868,7 @@ apkgo init          [-s store1,store2] [-c config.yaml]
 apkgo upload        -f <apk|aab|app|url> [--file64 <apk|url>] [-s stores] [-n notes] [--notes-file path]
                     [--oppo-test-desc <text>] [--release-time <RFC3339>] [--listing <file>] [--fetch-header "Name: value"] [--dry-run | --sandbox]
                     [--progress-stream] [-t timeout]
-apkgo audit         [-s stores] (-f <apk> | -p <package>) [--watch] [--interval 30s]
+apkgo audit         [-s stores] (-f <apk> | -p <package>) [--version-code <int>] [--watch] [--interval 30s]
 apkgo listing       [-s stores] (-f <apk> | -p <package>) [--out <dir>]
 apkgo doctor        [-s stores] [-f <apk> | -p <package>]
 apkgo config export --out <file>
