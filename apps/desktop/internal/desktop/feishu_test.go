@@ -178,8 +178,8 @@ func TestFeishuPublicationOnceWithPartialResults(t *testing.T) {
 	if j.State != "partial_failed" || sent.Load() != 1 {
 		t.Fatal(j, sent.Load())
 	}
-	assertFeishuCardTitle(t, payload, "提交结果")
-	for _, expected := range []string{"interactive", "plain_text", "提交完成", "提交失败", "com.cn", "com.global"} {
+	assertFeishuCardTitle(t, payload, "提交审核或分发 · 1 / 2 成功")
+	for _, expected := range []string{"interactive", "plain_text", "提交成功", "提交失败", "com.cn", "com.global"} {
 		if !strings.Contains(payload, expected) {
 			t.Fatal("missing card content", expected, payload)
 		}
@@ -226,7 +226,11 @@ func TestFeishuFailureIsHistoryWarningNotUploadFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := waitJob(t, s, id)
+	waitJob(t, s, id)
+	j, err := s.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if j.State != "succeeded" || j.NotificationError == "" {
 		t.Fatal(j)
 	}
@@ -304,6 +308,34 @@ func TestFeishuCardVersionAndRedaction(t *testing.T) {
 	data, _ = json.Marshal(s.publicationCard(j))
 	if len(data) > 20*1024 || !strings.Contains(string(data), "更多账号结果") {
 		t.Fatal("oversized card", len(data))
+	}
+}
+
+func TestFeishuPublicationGroupsMarketsByPackage(t *testing.T) {
+	s, _, req := fixture(t)
+	j := Job{ProfileName: "vidu", Request: req, Attempts: []Attempt{
+		{Store: "huawei", Region: "domestic", State: "succeeded", VersionName: "4.3.7", VersionCode: 145},
+		{Store: "oppo", Region: "domestic", State: "failed", VersionName: "4.3.7", VersionCode: 145, Error: "截图格式错误"},
+		{Store: "meizu", Region: "domestic", State: "succeeded", Category: "already_done", VersionName: "4.3.7", VersionCode: 145},
+		{Store: "googleplay", Region: "overseas", State: "succeeded", VersionName: "4.3.7", VersionCode: 146},
+	}}
+	data, err := json.Marshal(s.publicationCard(j))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	assertFeishuCardTitle(t, body, "提交结果 · 3 / 4 成功")
+	for _, text := range []string{"vidu", "com.cn", "com.global", "国内包 · 4.3.7 (145)", "海外包 · 4.3.7 (146)", "截图格式错误", "该版本已提交"} {
+		if strings.Count(body, text) != 1 {
+			t.Fatalf("expected one occurrence of %q: %s", text, body)
+		}
+	}
+	if strings.Count(body, "已提交审核") != 2 {
+		t.Fatal("previous submission counted as a new submission", body)
+	}
+	if !strings.Contains(body, `"template":"orange"`) || !strings.Contains(body, `"tag":"column_set"`) ||
+		strings.Contains(body, "商店配置") || strings.Contains(body, `"tag":"action"`) {
+		t.Fatal(body)
 	}
 }
 

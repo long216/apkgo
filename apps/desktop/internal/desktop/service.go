@@ -193,6 +193,11 @@ func (s *Service) CancelActive() {
 }
 
 var labels = map[string]string{"huawei": "华为", "harmony": "HarmonyOS", "honor": "荣耀", "xiaomi": "小米", "oppo": "OPPO", "vivo": "vivo", "meizu": "魅族", "tencent": "应用宝", "samsung": "三星", "googleplay": "Google Play", "pgyer": "蒲公英", "fir": "fir", "script": "自定义脚本"}
+
+func canAuditStore(name string) bool {
+	return slices.Contains([]string{"huawei", "harmony", "honor", "xiaomi", "oppo", "vivo", "meizu", "tencent", "samsung", "googleplay"}, name)
+}
+
 var fieldLabels = map[string]string{"client_id": "客户端 ID", "client_secret": "客户端密钥", "private_key": "私钥正文", "service_account": "Service Account JSON 正文", "service_account_file": "Service Account JSON 正文（文件导入）", "json_key_file": "Service Account JSON 正文", "package_name": "应用包名", "app_id": "商店应用 ID", "app_id_map": "包名与应用 ID 对照 JSON", "email": "开发者邮箱", "access_key": "Access Key", "access_secret": "Access Secret", "user_id": "开发者用户 ID", "track": "发布轨道", "cert": "证书正文", "cert_file": "证书正文（文件导入）", "content_id": "三星 Content ID", "service_account_id": "Service Account ID"}
 
 func (s *Service) Schemas() []Schema {
@@ -205,7 +210,7 @@ func (s *Service) Schemas() []Schema {
 		ui.Scheduled = sc.SupportsScheduledRelease
 		ui.RequiresReleaseNotes = requiresReleaseNotes(sc.Name)
 		// 核心尚未提供只读能力枚举；这里与现有注册表保持一致，不调用认证接口探测。
-		ui.CanAudit = slices.Contains([]string{"huawei", "harmony", "honor", "xiaomi", "oppo", "vivo", "meizu", "tencent", "samsung", "googleplay"}, sc.Name)
+		ui.CanAudit = canAuditStore(sc.Name)
 		if ui.Label == "" {
 			ui.Label = sc.Name
 		}

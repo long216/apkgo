@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/KevinGong2013/apkgo/v4/pkg/store"
 )
 
 var feishuHookPath = regexp.MustCompile(`^/open-apis/bot/v2/hook/[A-Za-z0-9_-]+$`)
@@ -29,6 +31,18 @@ func validateFeishuWebhook(raw string) error {
 func plainElement(text string) map[string]any {
 	return map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}
 }
+
+func feishuColumns(left, right any) map[string]any {
+	return map[string]any{"tag": "column_set", "horizontal_spacing": "small", "columns": []any{
+		map[string]any{"tag": "column", "width": "weighted", "weight": 1, "elements": []any{left}},
+		map[string]any{"tag": "column", "width": "auto", "elements": []any{right}},
+	}}
+}
+
+func feishuNote(text string) map[string]any {
+	return map[string]any{"tag": "note", "elements": []any{map[string]string{"tag": "plain_text", "content": text}}}
+}
+
 func feishuCard(title, color string, elements []any) map[string]any {
 	return map[string]any{"msg_type": "interactive", "card": map[string]any{
 		"config":   map[string]bool{"wide_screen_mode": true},
@@ -112,15 +126,25 @@ func (s *Service) cleanNotificationText(j Job, channels []Channel, text string) 
 }
 
 func (s *Service) publicationCard(j Job) any {
-	const title = "提交结果"
 	const moreAccounts = "更多账号结果请在任务历史中查看。"
 	// Only explicitly selected, credential-redacted fields leave this computer.
 	// Do not serialize Job, PublishRequest or Profile into a webhook payload.
 	p, _ := s.db.profile(j.Request.ProfileID)
 	clean := func(text string) string { return s.cleanNotificationText(j, p.Channels, text) }
+	type packageGroup struct {
+		region, name, version string
+		code                  int32
+	}
+	groups := make(map[packageGroup][]Attempt)
+	var groupOrder []packageGroup
 	success := 0
 	warnings := false
 	for _, a := range j.Attempts {
+		group := packageGroup{a.Region, j.Request.Packages[a.Region].PackageName, a.VersionName, a.VersionCode}
+		if _, ok := groups[group]; !ok {
+			groupOrder = append(groupOrder, group)
+		}
+		groups[group] = append(groups[group], a)
 		warnings = warnings || len(a.HookWarnings) > 0
 		if a.State == "succeeded" {
 			success++
@@ -133,54 +157,97 @@ func (s *Service) publicationCard(j Job) any {
 	if success == 0 {
 		color = "red"
 	}
-	elements := []any{plainElement("商店配置：" + clean(j.ProfileName) + fmt.Sprintf("\n提交审核或分发：%d / %d 个账号完成", success, len(j.Attempts)))}
-	for i, a := range j.Attempts {
-		if i >= 40 {
-			elements = append(elements, plainElement(moreAccounts))
-			break
+	count := fmt.Sprintf(" · %d / %d 成功", success, len(j.Attempts))
+	title := "提交审核或分发" + count // Keep the webhook keyword even when every account fails.
+	elements := make([]any, 0)
+	shown := 0
+render:
+	for groupIndex, group := range groupOrder {
+		version := clean(group.version)
+		if group.code != 0 {
+			if version == "" {
+				version = fmt.Sprint(group.code)
+			} else {
+				version += fmt.Sprintf(" (%d)", group.code)
+			}
 		}
-		label := labels[baseStore(a.Store)]
-		if label == "" {
-			label = baseStore(a.Store)
+		if version == "" {
+			version = "版本未知"
 		}
-		state := "❌ 提交失败"
-		if a.State == "succeeded" {
-			state = "✅ 提交完成"
+		if len(groupOrder) > 1 {
+			switch group.region {
+			case "domestic":
+				version = "国内包 · " + version
+			case "overseas":
+				version = "海外包 · " + version
+			}
 		}
-		if a.State == "cancelled" || a.State == "interrupted" {
-			state = "⏹ 未完成"
+		for i, a := range groups[group] {
+			if shown >= 40 {
+				break render
+			}
+			row := make([]any, 0, 5)
+			if shown > 0 {
+				row = append(row, map[string]string{"tag": "hr"})
+			}
+			if i == 0 {
+				var heading any = plainElement(version)
+				if groupIndex == 0 && j.ProfileName != "" {
+					heading = feishuColumns(heading, feishuNote(clean(j.ProfileName)))
+				}
+				row = append(row, heading)
+				if group.name != "" {
+					row = append(row, feishuNote(clean(group.name)))
+				}
+				row = append(row, map[string]string{"tag": "hr"})
+			}
+			kind := baseStore(a.Store)
+			name := labels[kind]
+			if name == "" {
+				name = kind
+			}
+			if a.Account != "" {
+				name += " · " + a.Account
+			} else if a.Store != kind {
+				name += " · " + a.Store
+			}
+			status, statusColor := "提交失败", "red"
+			alreadyDone := a.State == "succeeded" && a.Category == string(store.CategoryAlreadyDone)
+			reviewSubmitted := a.State == "succeeded" && !alreadyDone && canAuditStore(kind)
+			switch {
+			case alreadyDone:
+				status, statusColor = "该版本已提交", "blue"
+			case reviewSubmitted:
+				status, statusColor = "✓ 已提交审核", "green"
+			case a.State == "succeeded":
+				status, statusColor = "✓ 提交成功", "green"
+			case a.State == "cancelled" || a.State == "interrupted":
+				status, statusColor = "未完成", "grey"
+			}
+			row = append(row, feishuColumns(plainElement(clean(name)), map[string]string{
+				"tag": "markdown", "text_align": "right",
+				"content": fmt.Sprintf("<font color='%s'>%s</font>", statusColor, status),
+			}))
+			if a.Error != "" {
+				row = append(row, plainElement(clean(a.Error)))
+			}
+			if len(a.HookWarnings) > 0 {
+				row = append(row, plainElement("商店发布脚本执行失败，请查看任务记录。"))
+			}
+			candidate := append(elements, row...)
+			encoded, _ := json.Marshal(feishuCard(title, color, candidate))
+			if len(encoded) > 16*1024 {
+				break render
+			}
+			elements = candidate
+			shown++
+			if reviewSubmitted {
+				title = "提交结果" + count
+			}
 		}
-		account := a.Account
-		if account == "" && a.Store != baseStore(a.Store) {
-			account = a.Store
-		}
-		name := label
-		if account != "" {
-			name += " · " + account
-		}
-		text := clean(name) + "：" + state
-		pkg := j.Request.Packages[a.Region].PackageName
-		if pkg != "" {
-			text += "\n包名：" + clean(pkg)
-		}
-		if a.VersionName != "" || a.VersionCode != 0 {
-			text += fmt.Sprintf("\n版本：%s (%d)", clean(a.VersionName), a.VersionCode)
-		}
-		if a.Error != "" {
-			text += "\n原因：" + clean(a.Error)
-		}
-		if len(a.HookWarnings) > 0 {
-			text += "\n提示：商店发布脚本执行失败，请查看任务记录。"
-		}
-		// Leave space for the final task warnings within the bot's
-		// message size limit, even with many accounts and long failure reasons.
-		candidate := append(append([]any(nil), elements...), plainElement(text))
-		encoded, _ := json.Marshal(feishuCard(title, color, candidate))
-		if len(encoded) > 16*1024 {
-			elements = append(elements, plainElement(moreAccounts))
-			break
-		}
-		elements = append(elements, plainElement(text))
+	}
+	if shown < len(j.Attempts) {
+		elements = append(elements, plainElement(moreAccounts))
 	}
 	if j.Error != "" {
 		elements = append(elements, plainElement("任务提示："+clean(j.Error)))
