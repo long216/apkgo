@@ -183,7 +183,7 @@ func TestTencentReviewNotificationFollowsLatestSuccessfulSubmission(t *testing.T
 	if _, err := s.SaveProfile(profile); err != nil {
 		t.Fatal(err)
 	}
-	state := store.AuditApproved
+	state := store.AuditReviewing
 	s.engine = &auditTestEngine{query: func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
 		return store.AuditResult{State: state}, true
 	}}
@@ -195,7 +195,7 @@ func TestTencentReviewNotificationFollowsLatestSuccessfulSubmission(t *testing.T
 	addPublication := func(id, createdAt, result string) {
 		t.Helper()
 		j := Job{ID: id, Kind: "publish", State: result, CreatedAt: createdAt, Request: req,
-			Attempts: []Attempt{{Store: account, Region: "domestic", State: result, Review: &ReviewStatus{State: "pending"}}}}
+			Attempts: []Attempt{{Store: account, Region: "domestic", State: result, Review: &ReviewStatus{State: "pending", Watching: true}}}}
 		j.Request.DryRun = false
 		if err := s.db.saveJob(j); err != nil {
 			t.Fatal(err)
@@ -204,7 +204,14 @@ func TestTencentReviewNotificationFollowsLatestSuccessfulSubmission(t *testing.T
 	}
 	addPublication("previous", "2026-12-07T08:00:00Z", "succeeded")
 	addPublication("failed", "2026-12-07T09:00:00Z", "failed")
-	queryReviewNow(t, s, "previous")
+	if review := queryReviewNow(t, s, "previous"); !review.Watching || review.ApplicationState != "reviewing" {
+		t.Fatal("application under review must keep polling", review)
+	}
+	state = store.AuditApproved
+	if review := queryReviewNow(t, s, "previous"); review.Watching || review.NextCheckAt != "" ||
+		review.State != "unknown" || review.ApplicationState != "approved" {
+		t.Fatal("application approval must stop polling without claiming this submission passed", review)
+	}
 	stale := s.nextReviewNotification()
 	if stale == nil || stale.job.ID != "previous" {
 		t.Fatal("a later failed submission suppressed the latest success")
@@ -223,7 +230,10 @@ func TestTencentReviewNotificationFollowsLatestSuccessfulSubmission(t *testing.T
 	if old := queryReviewNow(t, s, "previous"); old.ApplicationState != "rejected" || old.Notification != nil {
 		t.Fatal("old job lost its audit result or queued a notification", old)
 	}
-	queryReviewNow(t, s, "current")
+	if review := queryReviewNow(t, s, "current"); review.Watching || review.NextCheckAt != "" ||
+		review.State != "unknown" || review.ApplicationState != "rejected" {
+		t.Fatal("application rejection must stop polling without claiming this submission failed", review)
+	}
 	if pending := s.nextReviewNotification(); pending == nil || pending.job.ID != "current" {
 		t.Fatal("latest submission did not queue the application outcome")
 	}

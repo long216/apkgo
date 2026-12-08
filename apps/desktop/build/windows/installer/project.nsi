@@ -1,9 +1,12 @@
 Unicode true
+; Keep existing installations registered under the same uninstall entry.
+!define PRODUCT_EXECUTABLE "shengshu.exe"
+!define UNINST_KEY_NAME "shengshushengshu"
 !include "wails_tools.nsh"
 !include "MUI.nsh"
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
 VIAddVersionKey "ProductName" "${INFO_PRODUCTNAME}"
-VIAddVersionKey "FileDescription" "shengshu 应用发布工作台"
+VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} 应用发布工作台"
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
 !insertmacro MUI_PAGE_WELCOME
@@ -25,12 +28,13 @@ Section
  !insertmacro wails.webview2runtime
  SetOutPath $INSTDIR
  !insertmacro wails.files
- CreateShortcut "$SMPROGRAMS\shengshu.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+ CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+ Delete "$SMPROGRAMS\shengshu.lnk"
  !insertmacro wails.writeUninstaller
 SectionEnd
 Section "uninstall"
  !insertmacro wails.setShellContext
- Delete "$SMPROGRAMS\shengshu.lnk"
+ Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
  RMDir /r "$INSTDIR"
  !insertmacro wails.deleteUninstaller
  ; Keep the user's SQLite profiles, credentials and history.

@@ -443,3 +443,28 @@ func TestOldUnverifiedReviewCacheCorrectedOnStartup(t *testing.T) {
 		}
 	}
 }
+
+func TestTencentCompletedApplicationWatchStopsOnRestart(t *testing.T) {
+	s, id := auditFixture(t, nil)
+	if err := s.mutate(id, func(j *Job) {
+		a := &j.Attempts[0]
+		a.Store = "tencent"
+		a.Review = &ReviewStatus{State: "unknown", Scope: "application", ApplicationState: "approved",
+			Watching: true, CheckedAt: now(), NextCheckAt: time.Now().Add(time.Hour).Format(time.RFC3339Nano)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewService(s.dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	j, err := reloaded.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := j.Attempts[0].Review
+	if r.Watching || r.NextCheckAt != "" || r.ApplicationState != "approved" || r.State != "unknown" {
+		t.Fatal("cached application approval did not stop polling", r)
+	}
+}

@@ -392,7 +392,7 @@ export default function App() {
     <div className="layout">
       <aside>
         <div className="brand">
-          <img className="brand-logo" src={logoURL} alt="shengshu 标志" />
+          <img className="brand-logo" src={logoURL} alt="APKGo Desktop 标志" />
           <span className="brand-caption">应用发布工作台</span>
         </div>
         <nav aria-label="工作台导航">

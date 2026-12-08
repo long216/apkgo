@@ -99,16 +99,22 @@ func NewService(dir string, emit func(string, any)) (*Service, error) {
 		j := jobs[i]
 		changed := false
 		for k := range j.Attempts {
-			if review := j.Attempts[k].Review; review != nil {
+			a := &j.Attempts[k]
+			if normalizeLegacyReview(a) {
+				changed = true
+			}
+			if review := a.Review; review != nil {
 				review.Checking = false
 				// Notices queued by older versions must follow the current sending policy.
 				if review.Notification != nil && !shouldNotifyReview(review.Notification.State) {
 					review.Notification, review.NotificationError = nil, ""
 					changed = true
 				}
-			}
-			if normalizeLegacyReview(&j.Attempts[k]) {
-				changed = true
+				if j.Kind == "publish" && !j.Request.DryRun && a.State == "succeeded" &&
+					review.Watching && !review.Pending && review.Error == "" && tencentApplicationReviewFinished(a) {
+					review.Watching, review.NextCheckAt = false, ""
+					changed = true
+				}
 			}
 		}
 		if j.Kind == "audit" {

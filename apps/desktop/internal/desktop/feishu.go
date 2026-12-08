@@ -133,7 +133,7 @@ func (s *Service) publicationCard(j Job) any {
 	if success == 0 {
 		color = "red"
 	}
-	elements := []any{plainElement("商店配置：" + clean(j.ProfileName) + fmt.Sprintf("\n提交完成 %d / %d 个账号", success, len(j.Attempts)))}
+	elements := []any{plainElement("商店配置：" + clean(j.ProfileName) + fmt.Sprintf("\n提交审核或分发：%d / %d 个账号完成", success, len(j.Attempts)))}
 	for i, a := range j.Attempts {
 		if i >= 40 {
 			elements = append(elements, plainElement(moreAccounts))
@@ -172,7 +172,7 @@ func (s *Service) publicationCard(j Job) any {
 		if len(a.HookWarnings) > 0 {
 			text += "\n提示：商店发布脚本执行失败，请查看任务记录。"
 		}
-		// Leave space for the final task warning and footer within the bot's
+		// Leave space for the final task warnings within the bot's
 		// message size limit, even with many accounts and long failure reasons.
 		candidate := append(append([]any(nil), elements...), plainElement(text))
 		encoded, _ := json.Marshal(feishuCard(title, color, candidate))
@@ -188,7 +188,6 @@ func (s *Service) publicationCard(j Job) any {
 	if j.PersistenceError != "" {
 		elements = append(elements, plainElement("任务记录保存异常，请打开软件核对提交结果。"))
 	}
-	elements = append(elements, plainElement("提交完成不代表审核通过。审核状态请在任务历史中查看。"))
 	return feishuCard(title, color, elements)
 }
 

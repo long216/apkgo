@@ -108,7 +108,7 @@ func (t *nativeWindowsTray) initialise(icon []byte) error {
 	t.taskbarCreated = uint32(message)
 	t.data = trayNotifyData{Window: hwnd, ID: 1, Flags: 1 | 2 | 4, Callback: 0x8001, Icon: t.icon}
 	t.data.Size = uint32(unsafe.Sizeof(t.data))
-	tooltip, _ := syscall.UTF16FromString("shengshu · 本地应用发布")
+	tooltip, _ := syscall.UTF16FromString(desktopProductName + " · 本地应用发布")
 	copy(t.data.Tip[:], tooltip)
 	if !t.shell(0) {
 		return fmt.Errorf("系统托盘安装失败")

@@ -16,12 +16,8 @@ describe("页面组件回归", () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("商店配置");
     expect(html).not.toContain("发布配置");
-    expect(html).toContain("shengshu");
-    expect(html).not.toContain("SHENGSHU DESKTOP");
-    expect(html).not.toContain("shengshu<");
-    expect(html).toContain('alt="shengshu 标志"');
+    expect(html).toContain('alt="APKGo Desktop 标志"');
     expect(html).toContain("应用发布工作台");
-    expect(html).not.toMatch(/apkgo/i);
   });
   it("新建任务只提供发布，不提供独立审核查询或任务类型切换", () => {
     const html = renderToStaticMarkup(<App />);

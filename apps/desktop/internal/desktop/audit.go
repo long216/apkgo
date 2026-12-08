@@ -28,6 +28,12 @@ func submissionReviewVerified(a Attempt, result store.AuditResult) bool {
 	return a.VersionName != "" && result.VersionName != "" && a.VersionName == result.VersionName
 }
 
+func tencentApplicationReviewFinished(a *Attempt) bool {
+	r := a.Review
+	return baseStore(a.Store) == "tencent" && r != nil && r.Scope == "application" &&
+		(r.ApplicationState == string(store.AuditApproved) || r.ApplicationState == string(store.AuditRejected))
+}
+
 func applyReviewResult(a *Attempt, result store.AuditResult) {
 	r := a.Review
 	r.VersionName, r.VersionCode = result.VersionName, result.VersionCode
@@ -364,7 +370,8 @@ func (s *Service) runAudit(parent context.Context, work auditWork) {
 				r.Detail = "按包名查询当前应用状态，不关联某次提交。"
 				r.ApplicationState, r.ApplicationDetail = string(result.State), result.Detail
 			}
-			if (r.Scope == "submission" || j.Kind == "audit") && store.AuditState(r.State).Resolved() {
+			verifiedTerminal := (r.Scope == "submission" || j.Kind == "audit") && store.AuditState(r.State).Resolved()
+			if verifiedTerminal || tencentApplicationReviewFinished(a) {
 				r.Watching = false
 			}
 			key := reviewNotificationKey(r)

@@ -38,6 +38,7 @@ static NSStatusItem *shengshuStatusItem;
 static ShengshuTrayTarget *shengshuTrayTarget;
 static ShengshuWindowDelegate *shengshuWindowDelegate;
 static NSWindow *shengshuWindow;
+static NSString *const desktopProductName = @"APKGo Desktop";
 
 static void shengshuOnMain(void (^block)(void)) {
     if ([NSThread isMainThread]) block();
@@ -76,7 +77,7 @@ int shengshuTrayStart(void) {
     __block int ready = 0;
     shengshuOnMain(^{
         for (NSWindow *window in [NSApp windows]) {
-            if ([[window title] hasPrefix:@"shengshu"] && [[window delegate] respondsToSelector:@selector(windowShouldClose:)]) {
+            if ([[window title] hasPrefix:desktopProductName] && [[window delegate] respondsToSelector:@selector(windowShouldClose:)]) {
                 shengshuWindow = [window retain];
                 break;
             }
@@ -114,8 +115,8 @@ int shengshuTrayStart(void) {
         [image unlockFocus];
         [image setTemplate:YES];
         shengshuStatusItem.button.image = image;
-        shengshuStatusItem.button.toolTip = @"shengshu · 本地应用发布";
-        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"shengshu"] autorelease];
+        shengshuStatusItem.button.toolTip = [desktopProductName stringByAppendingString:@" · 本地应用发布"];
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:desktopProductName] autorelease];
         NSMenuItem *show = [menu addItemWithTitle:@"显示窗口" action:@selector(showWindow:) keyEquivalent:@""];
         show.target = shengshuTrayTarget;
         [menu addItem:[NSMenuItem separatorItem]];

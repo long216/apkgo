@@ -14,6 +14,8 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+const desktopProductName = "APKGo Desktop"
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == desktop.PublishWorkerArgument {
 		if desktop.RunPublishWorker(os.Stdin, os.Stdout) != nil {
@@ -37,9 +39,9 @@ func main() {
 		return
 	}
 	app := &App{}
-	title, instanceID := "shengshu · 应用发布", "apkgo-desktop-local-workspace"
+	title, instanceID := desktopProductName+" · 应用发布", "apkgo-desktop-local-workspace"
 	if os.Getenv("APKGO_DESKTOP_DEMO") == "1" {
-		title, instanceID = "shengshu · 演示模式（不真实上传）", instanceID+"-demo"
+		title, instanceID = desktopProductName+" · 演示模式（不真实上传）", instanceID+"-demo"
 	}
 	err := wails.Run(&options.App{Title: title, Width: 1280, Height: 850, MinWidth: 1000, MinHeight: 700, AssetServer: &assetserver.Options{Assets: assets}, OnStartup: app.startup, OnDomReady: app.domReady, OnShutdown: app.shutdown, OnBeforeClose: app.beforeClose, Bind: []interface{}{app}, SingleInstanceLock: &options.SingleInstanceLock{UniqueId: instanceID, OnSecondInstanceLaunch: func(options.SecondInstanceData) {
 		app.showWindow()

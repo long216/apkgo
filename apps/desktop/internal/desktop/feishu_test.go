@@ -179,10 +179,13 @@ func TestFeishuPublicationOnceWithPartialResults(t *testing.T) {
 		t.Fatal(j, sent.Load())
 	}
 	assertFeishuCardTitle(t, payload, "提交结果")
-	for _, expected := range []string{"interactive", "plain_text", "提交完成", "提交失败", "com.cn", "com.global", "审核通过"} {
+	for _, expected := range []string{"interactive", "plain_text", "提交完成", "提交失败", "com.cn", "com.global"} {
 		if !strings.Contains(payload, expected) {
 			t.Fatal("missing card content", expected, payload)
 		}
+	}
+	if strings.Contains(payload, "提交完成不代表审核通过") {
+		t.Fatal("unexpected publication footer")
 	}
 	for _, secret := range []string{"cn-secret", "global-secret", "credentials", s.dir, testFeishuURL} {
 		if strings.Contains(payload, secret) {
