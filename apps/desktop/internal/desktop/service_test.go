@@ -360,6 +360,15 @@ func TestPreflightAccountsSubmitIndependentlyAndSurviveRestart(t *testing.T) {
 	if waitJob(t, s, preID).State != "succeeded" {
 		t.Fatal("preflight failed")
 	}
+	if page := s.QueryHistory(HistoryQuery{}); page.Total != 0 {
+		t.Fatal("preflight appeared before confirmation", page)
+	}
+	if rows, err := s.db.jobs(); err != nil || len(rows) != 0 {
+		t.Fatal("preflight was persisted before confirmation", rows, err)
+	}
+	if jobs := s.WorkspaceJobs([]string{preID}); len(jobs) != 1 || jobs[0].ID != preID {
+		t.Fatal("release form cannot retrieve its preflight", jobs)
+	}
 	req.DryRun, req.PreflightID = false, preID
 	names := append([]string(nil), req.Stores...)
 	req.Stores = names[:1]
@@ -367,7 +376,8 @@ func TestPreflightAccountsSubmitIndependentlyAndSurviveRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j := waitJob(t, s, live); j.State != "succeeded" || len(j.Attempts) != 1 || j.Attempts[0].Store != names[0] {
+	j := waitJob(t, s, live)
+	if j.State != "succeeded" || len(j.Attempts) != 1 || j.Attempts[0].Store != names[0] {
 		t.Fatal("wrong account submitted", j)
 	}
 	if _, err := s.Start(req); err == nil {
@@ -376,6 +386,9 @@ func TestPreflightAccountsSubmitIndependentlyAndSurviveRestart(t *testing.T) {
 	page := s.QueryHistory(HistoryQuery{Quick: "confirm"})
 	if page.Total != 1 || len(page.Items[0].Accounts) != 2 {
 		t.Fatal("pending account disappeared", page)
+	}
+	if page.Items[0].Kind != "publish" || page.Items[0].CreatedAt != j.CreatedAt {
+		t.Fatal("history must start at the first formal submission", page)
 	}
 	for _, row := range page.Items[0].Accounts {
 		if row.Attempt.Store == names[0] && (row.PreflightID != "" || row.PreflightOnly) {
@@ -527,6 +540,15 @@ func TestCancelAndSingleTask(t *testing.T) {
 	j := waitJob(t, s, id)
 	if j.State != "cancelled" || j.Attempts[1].State != "cancelled" {
 		t.Fatal(j)
+	}
+	if rows, err := s.db.jobs(); err != nil || len(rows) != 0 {
+		t.Fatal("cancelled preflight left a database record", rows, err)
+	}
+	if _, err = s.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.GetJob(id); err == nil {
+		t.Fatal("a new preflight did not replace the old result")
 	}
 }
 func TestCredentialFilesAreLocalAndCleaned(t *testing.T) {

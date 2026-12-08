@@ -73,7 +73,7 @@ func (r *guiReporter) send(force bool) {
 	r.last = time.Now()
 	ev := ProgressEvent{r.g.id, r.g.region, r.name, r.phase, r.bytes, r.total}
 	r.g.service.mu.Lock()
-	j := r.g.service.jobs[r.g.id]
+	j := r.g.service.jobLocked(r.g.id)
 	for k := range j.Attempts {
 		if j.Attempts[k].Store == r.name {
 			j.Attempts[k].Phase = r.phase

@@ -372,7 +372,8 @@ func (s *Service) runAudit(parent context.Context, work auditWork) {
 				if key != previousKey {
 					r.Notification = nil
 					r.NotificationError = ""
-					if settingsErr == nil && settings.FeishuWebhookURL != "" && j.Kind == "publish" {
+					if settingsErr == nil && settings.FeishuWebhookURL != "" && j.Kind == "publish" &&
+						shouldNotifyReview(reviewNotificationState(r)) && s.reviewNotificationIsCurrent(j, *a, r.Scope) {
 						r.Notification = newReviewNotification(r, key, previousLabel)
 					}
 				}

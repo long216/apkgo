@@ -25,6 +25,15 @@ func TestScopedConfirmationIgnoresUnselectedPackageAndCredentialsAfterRestart(t 
 	if strings.Contains(string(body), "account_fingerprints") || strings.Contains(string(body), "cn-secret") {
 		t.Fatal("private hashes or credentials crossed GUI bridge")
 	}
+	// The first confirmed account persists the check for the remaining accounts.
+	req.Stores, req.DryRun, req.PreflightID = []string{"desktopcn"}, false, preID
+	live, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := waitJob(t, s, live); j.State != "succeeded" {
+		t.Fatal(j.State, j.Error)
+	}
 	if err := os.Remove(req.Packages["domestic"].Path); err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +47,8 @@ func TestScopedConfirmationIgnoresUnselectedPackageAndCredentialsAfterRestart(t 
 	}
 	defer reloaded.Close()
 	reloaded.engine = &fakeEngine{}
-	req.Stores, req.DryRun, req.PreflightID = []string{"desktopglobal"}, false, preID
-	live, err := reloaded.Start(req)
+	req.Stores = []string{"desktopglobal"}
+	live, err = reloaded.Start(req)
 	if err != nil {
 		t.Fatal(err)
 	}

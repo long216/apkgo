@@ -173,6 +173,10 @@ func accountPreflight(group []*Job, name string) string {
 	return ""
 }
 
+func formalPublication(j *Job) bool {
+	return j.Kind == "publish" && !j.Request.DryRun
+}
+
 func historySummary(id string, group []*Job) HistorySummary {
 	latest := group[0]
 	h := HistorySummary{ID: id, ProfileID: latest.Request.ProfileID, ProfileName: latest.ProfileName, Kind: latest.Kind, CreatedAt: group[len(group)-1].CreatedAt, ActivityAt: latest.CreatedAt, Records: len(group), Accounts: []HistoryAccount{}}
@@ -182,20 +186,14 @@ func historySummary(id string, group []*Job) HistorySummary {
 			h.Attention = true
 		}
 	}
-	formal := false
-	for _, j := range group {
-		if j.Kind == "publish" && !j.Request.DryRun {
-			formal = true
-			break
-		}
-	}
-	if h.Kind == "publish" && !formal {
-		h.Kind = "preflight"
-	}
+	formal := slices.ContainsFunc(group, formalPublication)
 	seen := map[string]bool{}
 	checks := map[string]*HistoryCheck{}
 	warningChecked := false
 	for _, j := range group {
+		if formalPublication(j) {
+			h.CreatedAt = j.CreatedAt
+		}
 		if j.Kind != "audit" && j.State == "running" {
 			h.ActiveID = j.ID
 			h.ActiveKind = j.Kind
@@ -273,7 +271,6 @@ func historySummary(id string, group []*Job) HistorySummary {
 	}
 	for i := range h.Accounts {
 		a := &h.Accounts[i]
-		a.PreflightOnly = a.PreflightOnly || h.Kind == "preflight"
 		a.PreflightID = accountPreflight(group, a.Attempt.Store)
 		if a.PreflightID != "" && h.PreflightID == "" {
 			h.PreflightID = a.PreflightID
@@ -346,14 +343,14 @@ func (s *Service) QueryHistory(q HistoryQuery) HistoryPage {
 			continue
 		}
 		if q.Kind == "other" {
-			if h.Kind == "publish" || h.Kind == "preflight" {
+			if h.Kind == "publish" {
 				continue
 			}
 		} else if q.Kind != "" {
 			if h.Kind != q.Kind {
 				continue
 			}
-		} else if h.Kind != "publish" && h.Kind != "preflight" {
+		} else if h.Kind != "publish" {
 			continue
 		}
 		if q.State != "" && h.State != q.State {
@@ -451,6 +448,9 @@ func (s *Service) WorkspaceJobs(ids []string) []Job {
 		wanted[id] = true
 	}
 	result := []Job{}
+	if s.preflight != nil && wanted[s.preflight.ID] {
+		result = append(result, cloneJob(*s.preflight))
+	}
 	for _, j := range s.jobs {
 		if wanted[j.ID] {
 			result = append(result, cloneJob(*j))

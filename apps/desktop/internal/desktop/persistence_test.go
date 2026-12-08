@@ -14,6 +14,41 @@ type storageFaultEngine struct {
 	service *Service
 }
 
+func TestInitialPublicationRollsBackCheckWhenInsertFails(t *testing.T) {
+	s, _, req := fixture(t)
+	s.engine = &fakeEngine{}
+	preID, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pre := waitJob(t, s, preID); pre.State != "succeeded" {
+		t.Fatal(pre.State, pre.Error)
+	}
+	_, err = s.db.db.Exec(`CREATE TRIGGER fail_publication_insert BEFORE INSERT ON jobs
+ WHEN json_extract(NEW.body, '$.request.dry_run') = 0
+ BEGIN SELECT RAISE(FAIL, 'simulated storage failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.DryRun, req.PreflightID = false, preID
+	if _, err = s.Start(req); err == nil {
+		t.Fatal("publication started despite failed insert")
+	}
+	if rows, err := s.db.jobs(); err != nil || len(rows) != 0 {
+		t.Fatal("failed publication left an orphan preflight", rows, err)
+	}
+	if _, err = s.db.db.Exec("DROP TRIGGER fail_publication_insert"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.Start(req)
+	if err != nil {
+		t.Fatal("failed insert consumed the temporary preflight", err)
+	}
+	if j := waitJob(t, s, id); j.State != "succeeded" {
+		t.Fatal(j.State, j.Error)
+	}
+}
+
 func (e *storageFaultEngine) Run(ctx context.Context, j apkgo.Job) (*apkgo.Result, error) {
 	result, err := e.fakeEngine.Run(ctx, j)
 	if !j.DryRun {

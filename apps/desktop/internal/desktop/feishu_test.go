@@ -71,6 +71,28 @@ func TestFeishuSettingsValidationAndPersistence(t *testing.T) {
 	}
 }
 
+func assertFeishuCardTitle(t *testing.T, payload, want string) {
+	t.Helper()
+	var message struct {
+		Card struct {
+			Header struct {
+				Title struct {
+					Content string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(payload), &message); err != nil {
+		t.Fatal(err)
+	}
+	if title := message.Card.Header.Title.Content; title != want {
+		t.Fatalf("title: got %q, want %q", title, want)
+	}
+	if strings.Contains(payload, "shengshu") || strings.Contains(payload, "APKGo Desktop") || !strings.Contains(payload, "审核") {
+		t.Fatal("card exposes the desktop name or lacks the shared keyword")
+	}
+}
+
 func TestFeishuResponsesAndNoRedirect(t *testing.T) {
 	s, _, _ := fixture(t)
 	for _, tc := range []struct {
@@ -96,6 +118,11 @@ func TestFeishuResponsesAndNoRedirect(t *testing.T) {
 				if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
 					t.Fatal(r)
 				}
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertFeishuCardTitle(t, string(data), "通知测试")
 				res := feishuResponse(tc.status, tc.body)
 				res.Header.Set("Location", "https://evil.invalid")
 				return res, nil
@@ -151,6 +178,7 @@ func TestFeishuPublicationOnceWithPartialResults(t *testing.T) {
 	if j.State != "partial_failed" || sent.Load() != 1 {
 		t.Fatal(j, sent.Load())
 	}
+	assertFeishuCardTitle(t, payload, "提交结果")
 	for _, expected := range []string{"interactive", "plain_text", "提交完成", "提交失败", "com.cn", "com.global", "审核通过"} {
 		if !strings.Contains(payload, expected) {
 			t.Fatal("missing card content", expected, payload)

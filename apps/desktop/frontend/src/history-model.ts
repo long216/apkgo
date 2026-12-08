@@ -14,10 +14,9 @@ export type HistoryQuery = { profile: string; keyword: string; kind: string; sta
 export const emptyHistoryQuery: HistoryQuery = { profile:"", keyword:"", kind:"", state:"", quick:"", from:"", to:"", offset:0, limit:20 };
 export function historyState(h: HistorySummary) {
   if (h.cancelling) return "正在取消";
-  if (h.active_id) return h.active_kind === "preflight" ? (h.kind === "publish" ? "重试检查中" : "预检查中") : "发布执行中";
+  if (h.active_id) return h.active_kind === "preflight" ? "重试检查中" : "发布执行中";
   if (h.preflight_id) return "检查通过，待确认";
   if (h.kind === "audit") return ({ queued:"待查询", running:"查询中", succeeded:"查询成功", failed:"查询失败", partial_failed:"部分查询未完成", cancelled:"已停止查询" } as Record<string,string>)[h.state] || h.state;
-  if (h.kind === "preflight" && h.state === "succeeded") return "检查通过";
   const label = ({ running:"执行中", succeeded: h.kind === "publish" ? "提交完成" : "已完成", failed:"失败", partial_failed:"部分失败", cancelled:"已取消", interrupted:"已中断" } as Record<string,string>)[h.state] || h.state;
   return h.warning && h.state === "succeeded" ? `${label}（有提示）` : label;
 }

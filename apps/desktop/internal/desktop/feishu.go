@@ -89,8 +89,8 @@ func (s *Service) sendFeishu(ctx context.Context, raw string, payload any) error
 }
 
 func (s *Service) TestFeishuWebhook(ctx context.Context, raw string) error {
-	return s.sendFeishu(ctx, raw, feishuCard("📦 shengshu 通知测试", "blue", []any{
-		plainElement("飞书 Webhook 配置正常。\n将在此接收发布结果和审核状态变化通知。"),
+	return s.sendFeishu(ctx, raw, feishuCard("通知测试", "blue", []any{
+		plainElement("飞书 Webhook 配置正常。\n将在此接收发布结果，以及审核通过或驳回的通知。"),
 	}))
 }
 
@@ -112,6 +112,8 @@ func (s *Service) cleanNotificationText(j Job, channels []Channel, text string) 
 }
 
 func (s *Service) publicationCard(j Job) any {
+	const title = "提交结果"
+	const moreAccounts = "更多账号结果请在任务历史中查看。"
 	// Only explicitly selected, credential-redacted fields leave this computer.
 	// Do not serialize Job, PublishRequest or Profile into a webhook payload.
 	p, _ := s.db.profile(j.Request.ProfileID)
@@ -134,7 +136,7 @@ func (s *Service) publicationCard(j Job) any {
 	elements := []any{plainElement("商店配置：" + clean(j.ProfileName) + fmt.Sprintf("\n提交完成 %d / %d 个账号", success, len(j.Attempts)))}
 	for i, a := range j.Attempts {
 		if i >= 40 {
-			elements = append(elements, plainElement("更多账号结果请在 shengshu 中查看。"))
+			elements = append(elements, plainElement(moreAccounts))
 			break
 		}
 		label := labels[baseStore(a.Store)]
@@ -173,9 +175,9 @@ func (s *Service) publicationCard(j Job) any {
 		// Leave space for the final task warning and footer within the bot's
 		// message size limit, even with many accounts and long failure reasons.
 		candidate := append(append([]any(nil), elements...), plainElement(text))
-		encoded, _ := json.Marshal(feishuCard("📦 shengshu 发布结果", color, candidate))
+		encoded, _ := json.Marshal(feishuCard(title, color, candidate))
 		if len(encoded) > 16*1024 {
-			elements = append(elements, plainElement("更多账号结果请在 shengshu 中查看。"))
+			elements = append(elements, plainElement(moreAccounts))
 			break
 		}
 		elements = append(elements, plainElement(text))
@@ -186,8 +188,8 @@ func (s *Service) publicationCard(j Job) any {
 	if j.PersistenceError != "" {
 		elements = append(elements, plainElement("任务记录保存异常，请打开软件核对提交结果。"))
 	}
-	elements = append(elements, plainElement("提交完成不代表审核通过。审核状态请在 shengshu 中查看。"))
-	return feishuCard("📦 shengshu 发布结果", color, elements)
+	elements = append(elements, plainElement("提交完成不代表审核通过。审核状态请在任务历史中查看。"))
+	return feishuCard(title, color, elements)
 }
 
 func (s *Service) notifyPublication(ctx context.Context, id string) {

@@ -21,6 +21,53 @@ func historyJob(id, parent, date string, states ...string) *Job {
 	}
 	return j
 }
+
+func TestMigrationDeletesOnlyStandalonePreflights(t *testing.T) {
+	s, _, _ := fixture(t)
+	if _, err := s.db.db.Exec("PRAGMA user_version=3"); err != nil {
+		t.Fatal(err)
+	}
+	const date = "2026-10-19T01:00:00Z"
+	for _, state := range []string{"running", "succeeded", "failed", "cancelled", "interrupted"} {
+		check := historyJob(state, "", date, state)
+		check.Request.DryRun, check.State = true, state
+		if err := s.db.saveJob(*check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initial := historyJob("initial", "", date, "succeeded")
+	initial.Request.DryRun = true
+	publication := historyJob("live", "", "2026-10-19T02:00:00Z", "failed")
+	publication.Request.PreflightID = initial.ID
+	retry := historyJob("retry", publication.ID, "2026-10-19T03:00:00Z", "succeeded")
+	retry.Request.DryRun = true
+	diagnosis := historyJob("diagnosis", "", date, "failed")
+	diagnosis.Kind = "diagnose"
+	for _, j := range []*Job{initial, publication, retry, diagnosis} {
+		if err := s.db.saveJob(*j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reloaded, err := NewService(s.dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	rows, err := reloaded.db.jobs()
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("expected only the publication, its checks, and diagnosis in SQLite: %v, %v", rows, err)
+	}
+	for _, j := range []*Job{initial, publication, retry, diagnosis} {
+		if _, err = reloaded.GetJob(j.ID); err != nil {
+			t.Fatalf("migration removed %s: %v", j.ID, err)
+		}
+	}
+	page := reloaded.QueryHistory(HistoryQuery{Quick: "confirm"})
+	if page.Total != 1 || page.Items[0].ID != initial.ID || page.Items[0].PreflightID != retry.ID {
+		t.Fatalf("migration broke publication grouping or retry confirmation: %+v", page)
+	}
+}
+
 func TestHistoryAggregatesLatestFormalPerAccountAndFiltersSameOutcome(t *testing.T) {
 	s, _, _ := fixture(t)
 	original := historyJob("original", "", "2026-10-18T01:00:00Z", "succeeded", "failed", "failed")

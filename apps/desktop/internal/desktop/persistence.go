@@ -7,6 +7,9 @@ const persistenceWarning = "任务记录保存失败，已停止后续上传。�
 // Call while holding mu. Preserve known remote successes in memory and retry
 // their persistence; a storage failure must never silently permit more uploads.
 func (s *Service) persistJobLocked(j *Job) error {
+	if j == s.preflight {
+		return nil
+	}
 	if err := s.db.saveJob(*j); err != nil {
 		j.PersistenceError = persistenceWarning
 		if s.pendingWrites == nil {

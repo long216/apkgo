@@ -40,7 +40,7 @@ func (d *database) migrate() error {
 	if err := d.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
-	if v > 3 {
+	if v > 4 {
 		return fmt.Errorf("数据库版本较新，请使用新版软件")
 	}
 	if v < 2 {
@@ -48,8 +48,29 @@ func (d *database) migrate() error {
 			return err
 		}
 	}
-	// Accept the pre-release v3 database without deleting any user data.
-	return nil
+	if v == 4 {
+		return nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Keep retry checks and any initial check referenced by a saved task.
+	_, err = tx.Exec(`WITH referenced(id) AS (
+ SELECT json_extract(body, '$.parent_id') FROM jobs
+ UNION SELECT json_extract(body, '$.request.preflight_id') FROM jobs
+ )
+ DELETE FROM jobs
+ WHERE json_extract(body, '$.kind') = 'publish'
+ AND json_extract(body, '$.request.dry_run') = 1
+ AND coalesce(json_extract(body, '$.parent_id'), '') = ''
+ AND id NOT IN (SELECT id FROM referenced WHERE id IS NOT NULL);
+ PRAGMA user_version=4;`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (d *database) migrateLegacy() error {
 	if _, err := d.db.Exec("PRAGMA busy_timeout=5000"); err != nil {
@@ -170,6 +191,25 @@ func (d *database) profiles() ([]ProfileSummary, error) {
 	return result, rows.Err()
 }
 func (d *database) saveJob(j Job) error {
+	return writeJob(d.db.Exec, j)
+}
+
+func (d *database) saveInitialPublication(check, publication Job) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = writeJob(tx.Exec, check); err != nil {
+		return err
+	}
+	if err = writeJob(tx.Exec, publication); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeJob(exec func(string, ...any) (sql.Result, error), j Job) error {
 	b, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -185,7 +225,7 @@ func (d *database) saveJob(j Job) error {
 		}
 		fingerprint = string(encoded)
 	}
-	_, err = d.db.Exec("INSERT INTO jobs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,fingerprint=excluded.fingerprint", j.ID, j.CreatedAt, string(b), fingerprint)
+	_, err = exec("INSERT INTO jobs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,fingerprint=excluded.fingerprint", j.ID, j.CreatedAt, string(b), fingerprint)
 	return err
 }
 func (d *database) jobs() ([]Job, error) {

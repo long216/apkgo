@@ -1,12 +1,11 @@
 import { baseStore, regions } from "./types";
 import type { Channel, Job, Package, Region, Request, Schema } from "./types";
 
-export const taskTypes: Record<string, string> = { publish: "正式发布", preflight: "预检查", diagnose: "凭证诊断", audit: "审核查询", listing: "商店资料" };
-export function taskType(j: Job) { return j.kind === "publish" && j.request.dry_run ? "preflight" : j.kind; }
+export const taskTypes: Record<string, string> = { publish: "正式发布", diagnose: "凭证诊断", audit: "审核查询", listing: "商店资料" };
 export function taskState(j: Job) {
   if (j.cancelling) return "正在取消";
   if (j.kind === "audit") return ({queued:"待查询",running:"查询中",succeeded:"查询成功",failed:"查询失败",partial_failed:"部分查询未完成",cancelled:"已停止查询"} as Record<string,string>)[j.state] || j.state;
-  if (j.state === "succeeded" && taskType(j) !== "publish") return "已完成";
+  if (j.state === "succeeded" && j.kind !== "publish") return "已完成";
   return ({ running: "正在执行", succeeded: "提交完成", partial_failed: "部分失败", failed: "失败", cancelled: "已取消", interrupted: "已中断", queued: "等待执行" } as Record<string, string>)[j.state] || j.state;
 }
 export function publicationIssue(stores: string[], bindings: Record<string, Region>, packages: Record<Region, Package>, timeout: number, missingNotes: string[]) {

@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import { packageVersion } from "./package-ui";
 import { categoryNames, regionNames, regions } from "./types";
 import type { Attempt, Job, PackageInfo, Region } from "./types";
-import { releaseNotesEntries, taskState } from "./ui";
+import { releaseNotesEntries } from "./ui";
 
 const checkStates: Record<string, string> = {
   running: "正在执行",

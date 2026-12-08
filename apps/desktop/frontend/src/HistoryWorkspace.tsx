@@ -108,7 +108,7 @@ export function HistoryWorkspace({ enabled, schemas, busy, active, perform, refr
           <div className="table-scroll" tabIndex={0} role="region" aria-label="各商店任务结果"><table className="history-results"><thead><tr><th>商店 / 账号</th><th>包名 / 版本</th><th>{h.kind==="audit"?"查询执行":"提交 / 检查"}</th><th>审核与操作</th></tr></thead><tbody>{h.accounts.map(row=>{
             const a=row.attempt,r=a.review;
             const preflightID=row.preflight_id;
-            const checkOnly=row.preflight_only || h.kind==="preflight";
+            const checkOnly=row.preflight_only;
             const published=h.kind==="publish" && !checkOnly && a.state==="succeeded";
             const check=row.retry_check?.attempt,reasons=historyReasons(row);
             const stopped=!!r && !r.checking && !r.pending && !r.watching && !r.checked_at;

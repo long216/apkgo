@@ -7,7 +7,7 @@ import { CheckAttempts, PublishPreflight } from "./PublishPreflight";
 import { ReleaseSchedule, emptySchedule, releaseDate, scheduleIssue } from "./ReleaseSchedule";
 import { HistoryWorkspace } from "./HistoryWorkspace";
 import { packageMetadataSummary, requiresPackageName } from "./package-ui";
-import { publicationIssue, summaryAccounts, taskState, taskTypes, taskType } from "./ui";
+import { publicationIssue, summaryAccounts, taskState, taskTypes } from "./ui";
 import {
   accepts,
   emptyProfile,
@@ -374,7 +374,7 @@ export default function App() {
     return (
       <section className="card">
         <div className="row">
-          <h3>{taskTypes[taskType(job)]}</h3>
+          <h3>{taskTypes[job.kind]}</h3>
           <span className={`status ${job.state}`}>{taskState(job)}</span>
         </div>
         {job.error && <p className="error">{job.error}</p>}
@@ -737,7 +737,7 @@ export default function App() {
             </section>
             <section>
               <h3>飞书通知</h3>
-              <p className="hint">推送发布结果和审核状态变化。留空并保存可关闭通知。</p>
+              <p className="hint">推送发布结果，以及审核通过或驳回的通知。留空并保存可关闭通知。</p>
               <div className="settings-webhook-heading">
                 <label htmlFor="feishu-webhook">飞书机器人 Webhook 地址</label>
                 {webhookChanged && <span className="hint">地址尚未保存</span>}

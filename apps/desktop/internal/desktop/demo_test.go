@@ -64,6 +64,27 @@ func TestDemoSeedsValidPackagesAndPreservesEdits(t *testing.T) {
 	}
 }
 
+func TestDemoPreflightReportsProgressWithoutHistory(t *testing.T) {
+	s, _, req := fixture(t)
+	s.engine = demoEngine{delay: time.Millisecond}
+	id, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitJob(t, s, id)
+	if j.State != "succeeded" {
+		t.Fatal(j.State, j.Error)
+	}
+	for _, attempt := range j.Attempts {
+		if attempt.State != "succeeded" || attempt.Phase != "publishing" {
+			t.Fatalf("preflight progress missing for %s: %+v", attempt.Store, attempt)
+		}
+	}
+	if page := s.QueryHistory(HistoryQuery{}); page.Total != 0 {
+		t.Fatal("preflight appeared in history", page)
+	}
+}
+
 func TestDemoProgressFailureRetryAndCredentialCleanup(t *testing.T) {
 	var progress atomic.Int64
 	s := demoFixture(t, func(name string, payload any) {

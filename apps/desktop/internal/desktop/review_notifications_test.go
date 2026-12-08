@@ -44,7 +44,7 @@ func sendReviewNow(t *testing.T, s *Service) {
 	s.runReviewNotification(context.Background(), *w)
 }
 
-func TestReviewNotificationsOnlyOnKnownChanges(t *testing.T) {
+func TestReviewNotificationsOnlyOnApprovalOrRejection(t *testing.T) {
 	result := store.AuditResult{State: store.AuditReviewing, Detail: "审核中 cn-secret"}
 	s, id := auditFixture(t, func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
 		return result, true
@@ -56,12 +56,8 @@ func TestReviewNotificationsOnlyOnKnownChanges(t *testing.T) {
 		return feishuResponse(200, `{"code":0}`), nil
 	})
 	r := queryReviewNow(t, s, id)
-	if r.Notification == nil {
-		t.Fatal("first known state not enqueued", r)
-	}
-	sendReviewNow(t, s)
-	if len(payloads) != 1 || !strings.Contains(payloads[0], "审核中") || strings.Contains(payloads[0], "cn-secret") {
-		t.Fatal(payloads)
+	if r.State != "reviewing" || !r.Watching || r.Notification != nil || s.nextReviewNotification() != nil {
+		t.Fatal("reviewing must remain visible and keep polling without a notice", r)
 	}
 	result.Detail = "文案变化，不是状态变化"
 	queryReviewNow(t, s, id)
@@ -79,12 +75,18 @@ func TestReviewNotificationsOnlyOnKnownChanges(t *testing.T) {
 		t.Fatal("terminal result must stop polling but keep delivery", r)
 	}
 	sendReviewNow(t, s)
-	if len(payloads) != 2 || !strings.Contains(payloads[1], "审核驳回") || !strings.Contains(payloads[1], "签名不一致") || !strings.Contains(payloads[1], "审核中") || strings.Contains(payloads[1], "cn-secret") {
+	if len(payloads) != 1 || !strings.Contains(payloads[0], "审核驳回") || !strings.Contains(payloads[0], "签名不一致") || !strings.Contains(payloads[0], "审核中") || strings.Contains(payloads[0], "cn-secret") {
 		t.Fatal(payloads)
 	}
+	assertFeishuCardTitle(t, payloads[0], "审核驳回")
 	queryReviewNow(t, s, id)
 	if s.nextReviewNotification() != nil {
 		t.Fatal("terminal state duplicated")
+	}
+	result = store.AuditResult{State: store.AuditWithdrawn}
+	r = queryReviewNow(t, s, id)
+	if r.State != "withdrawn" || r.Notification != nil || s.nextReviewNotification() != nil {
+		t.Fatal("withdrawal must remain visible without a notice", r)
 	}
 	j, _ := s.GetJob(id)
 	if j.State != "succeeded" || j.Attempts[0].State != "succeeded" {
@@ -114,8 +116,13 @@ func TestReviewNotificationUnknownUnsupportedAndOtherVersion(t *testing.T) {
 		t.Fatal("unsupported state notified")
 	}
 	supported = true
-	result = store.AuditResult{State: store.AuditApproved, VersionName: "0.9", VersionCode: 99}
+	result = store.AuditResult{State: store.AuditReviewing, VersionName: "0.9", VersionCode: 99}
 	r := queryReviewNow(t, s, id)
+	if r.Scope != "application" || r.ApplicationState != "reviewing" || s.nextReviewNotification() != nil {
+		t.Fatal("application-level reviewing must remain visible without a notice", r)
+	}
+	result.State = store.AuditApproved
+	r = queryReviewNow(t, s, id)
 	if r.Scope != "application" || r.State != "unknown" {
 		t.Fatal("wrong version attributed to submission", r)
 	}
@@ -134,10 +141,102 @@ func TestReviewNotificationUnknownUnsupportedAndOtherVersion(t *testing.T) {
 	if !strings.Contains(payload, "本次提交 · 审核通过") {
 		t.Fatal(payload)
 	}
+	assertFeishuCardTitle(t, payload, "审核通过")
+}
+
+func TestTencentReviewCardShowsOnlyCurrentApplicationStatus(t *testing.T) {
+	s, p, req := fixture(t)
+	for _, tc := range []struct{ state, status, reason string }{
+		{"approved", "审核通过", ""},
+		{"rejected", "审核驳回", "隐私政策链接无法打开"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			work := reviewNotificationWork{
+				job:     Job{Request: req, ProfileName: p.Name},
+				attempt: Attempt{Store: "tencent.company", Region: "domestic", VersionName: "4.3.7", VersionCode: 208101145},
+				notice:  ReviewNotification{Scope: "application", State: tc.state, Previous: "审核中", Detail: tc.reason, VersionName: "4.3.6", VersionCode: 208101139},
+			}
+			data, err := json.Marshal(s.reviewCard(work))
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := string(data)
+			assertFeishuCardTitle(t, card, "应用状态 · "+tc.status)
+			for _, want := range []string{"应用宝", "应用状态 · " + tc.status, "com.cn", tc.reason} {
+				if !strings.Contains(card, want) {
+					t.Fatalf("missing %q in %s", want, card)
+				}
+			}
+			for _, unwanted := range []string{"注意：", "本次提交", "审核中", "提交版本", "商店返回版本", "208101145", "208101139"} {
+				if strings.Contains(card, unwanted) {
+					t.Fatalf("found %q in %s", unwanted, card)
+				}
+			}
+		})
+	}
+}
+
+func TestTencentReviewNotificationFollowsLatestSuccessfulSubmission(t *testing.T) {
+	s, profile, req := fixture(t)
+	const account = "tencent.company"
+	profile.Channels = append(profile.Channels, Channel{Store: account})
+	if _, err := s.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	state := store.AuditApproved
+	s.engine = &auditTestEngine{query: func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
+		return store.AuditResult{State: state}, true
+	}}
+	sends := 0
+	configureReviewWebhook(t, s, func(*http.Request) (*http.Response, error) {
+		sends++
+		return feishuResponse(200, `{"code":0}`), nil
+	})
+	addPublication := func(id, createdAt, result string) {
+		t.Helper()
+		j := Job{ID: id, Kind: "publish", State: result, CreatedAt: createdAt, Request: req,
+			Attempts: []Attempt{{Store: account, Region: "domestic", State: result, Review: &ReviewStatus{State: "pending"}}}}
+		j.Request.DryRun = false
+		if err := s.db.saveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		s.jobs[id] = &j
+	}
+	addPublication("previous", "2026-12-07T08:00:00Z", "succeeded")
+	addPublication("failed", "2026-12-07T09:00:00Z", "failed")
+	queryReviewNow(t, s, "previous")
+	stale := s.nextReviewNotification()
+	if stale == nil || stale.job.ID != "previous" {
+		t.Fatal("a later failed submission suppressed the latest success")
+	}
+
+	addPublication("current", "2026-12-07T10:00:00Z", "succeeded")
+	if s.nextReviewNotification() != nil {
+		t.Fatal("obsolete notification is still eligible")
+	}
+	s.runReviewNotification(context.Background(), *stale)
+	if sends != 0 {
+		t.Fatal("notification selected before a newer submission was sent")
+	}
+
+	state = store.AuditRejected
+	if old := queryReviewNow(t, s, "previous"); old.ApplicationState != "rejected" || old.Notification != nil {
+		t.Fatal("old job lost its audit result or queued a notification", old)
+	}
+	queryReviewNow(t, s, "current")
+	if pending := s.nextReviewNotification(); pending == nil || pending.job.ID != "current" {
+		t.Fatal("latest submission did not queue the application outcome")
+	}
+	sendReviewNow(t, s)
+	queryReviewNow(t, s, "previous")
+	queryReviewNow(t, s, "current")
+	if sends != 1 || s.nextReviewNotification() != nil {
+		t.Fatal("duplicate application notification", sends)
+	}
 }
 
 func TestReviewNotificationDedupAndPendingSurviveRestart(t *testing.T) {
-	result := store.AuditResult{State: store.AuditReviewing}
+	result := store.AuditResult{State: store.AuditApproved}
 	s, id := auditFixture(t, func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
 		return result, true
 	})
@@ -158,11 +257,53 @@ func TestReviewNotificationDedupAndPendingSurviveRestart(t *testing.T) {
 	if other.nextReviewNotification() != nil || sends != 1 {
 		t.Fatal("restart duplicated notice", sends)
 	}
-	result.State = store.AuditApproved
+	result.State = store.AuditRejected
 	queryReviewNow(t, other, id)
 	sendReviewNow(t, other)
 	if sends != 2 {
 		t.Fatal(sends)
+	}
+}
+
+func TestReviewNotificationUpgradeDiscardsQueuedIntermediateStatuses(t *testing.T) {
+	for _, state := range []store.AuditState{store.AuditReviewing, store.AuditWithdrawn} {
+		t.Run(string(state), func(t *testing.T) {
+			s, id := auditFixture(t, func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
+				return store.AuditResult{State: state}, true
+			})
+			configureReviewWebhook(t, s, func(*http.Request) (*http.Response, error) {
+				t.Fatal("unexpected send")
+				return nil, nil
+			})
+			queryReviewNow(t, s, id)
+			if err := s.mutate(id, func(j *Job) {
+				r := j.Attempts[0].Review
+				r.Notification = newReviewNotification(r, r.NotificationKey, "等待确认")
+				r.NotificationError = "旧通知等待重试"
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reloaded, err := NewService(s.dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reloaded.Close()
+			if reloaded.nextReviewNotification() != nil {
+				t.Fatal("old intermediate notice is still queued")
+			}
+			var body string
+			if err := reloaded.db.db.QueryRow("SELECT body FROM jobs WHERE id=?", id).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			var saved Job
+			if err := json.Unmarshal([]byte(body), &saved); err != nil {
+				t.Fatal(err)
+			}
+			r := saved.Attempts[0].Review
+			if r.State != string(state) || r.Notification != nil || r.NotificationError != "" {
+				t.Fatal("upgrade did not persist the cleanup while retaining the review", r)
+			}
+		})
 	}
 }
 
@@ -218,7 +359,7 @@ func TestReviewNotificationFailureRetriesAndIsVisible(t *testing.T) {
 }
 
 func TestReviewNotificationRecoversAfterFailureAndDisabledDoesNotReplay(t *testing.T) {
-	result := store.AuditResult{State: store.AuditReviewing}
+	result := store.AuditResult{State: store.AuditApproved}
 	s, id := auditFixture(t, func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
 		return result, true
 	})
@@ -245,7 +386,7 @@ func TestReviewNotificationRecoversAfterFailureAndDisabledDoesNotReplay(t *testi
 	if err := s.SaveSettings(v); err != nil {
 		t.Fatal(err)
 	}
-	result.State = store.AuditApproved
+	result.State = store.AuditRejected
 	queryReviewNow(t, s, id)
 	if s.nextReviewNotification() != nil {
 		t.Fatal("disabled webhook enqueued")
@@ -262,11 +403,11 @@ func TestReviewNotificationRecoversAfterFailureAndDisabledDoesNotReplay(t *testi
 
 func TestReviewNotificationLegacyBaselineAndDemo(t *testing.T) {
 	s, id := auditFixture(t, func(context.Context, string, map[string]string, store.AuditQuery) (store.AuditResult, bool) {
-		return store.AuditResult{State: store.AuditReviewing}, true
+		return store.AuditResult{State: store.AuditApproved}, true
 	})
 	configureReviewWebhook(t, s, func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })
 	if err := s.mutate(id, func(j *Job) {
-		j.Attempts[0].Review = &ReviewStatus{Scope: "submission", State: "reviewing", VersionName: "1.0", VersionCode: 100, CheckedAt: now()}
+		j.Attempts[0].Review = &ReviewStatus{Scope: "submission", State: "approved", VersionName: "1.0", VersionCode: 100, CheckedAt: now()}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -340,22 +481,16 @@ func TestReviewNotificationMonitorDeliversChangesEndToEnd(t *testing.T) {
 		return feishuResponse(200, `{"code":0}`), nil
 	})
 	s.StartAuditMonitor(10 * time.Millisecond)
-	for i := 0; i < 2; i++ {
-		select {
-		case card := <-cards:
-			want := "审核中"
-			if i == 1 {
-				want = "审核通过"
-			}
-			if !strings.Contains(card, want) {
-				t.Fatal(card)
-			}
-		case <-time.After(4 * time.Second):
-			t.Fatal("monitor did not deliver review card")
+	select {
+	case card := <-cards:
+		if !strings.Contains(card, "审核通过") {
+			t.Fatal(card)
 		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("monitor did not deliver approval card")
 	}
 	r := waitReview(t, s, id, func(r ReviewStatus) bool { return r.State == "approved" && r.Notification == nil })
-	if r.Watching || sends.Load() != 2 || queries.Load() != 3 {
+	if r.Watching || sends.Load() != 1 || queries.Load() != 3 {
 		t.Fatal(r, sends.Load(), queries.Load())
 	}
 }

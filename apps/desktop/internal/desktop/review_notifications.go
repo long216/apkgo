@@ -9,6 +9,10 @@ import (
 
 var auditStateNames = map[string]string{"reviewing": "审核中", "approved": "审核通过", "rejected": "审核驳回", "withdrawn": "已撤回"}
 
+func shouldNotifyReview(state string) bool {
+	return state == "approved" || state == "rejected"
+}
+
 func reviewNotificationState(r *ReviewStatus) string {
 	if r == nil {
 		return ""
@@ -53,6 +57,32 @@ type reviewNotificationWork struct {
 	notice  ReviewNotification
 }
 
+// Call with mu held. Tencent's application status is shared by submissions
+// using the same configured account and package. Only the latest successful
+// submission can notify about that shared status.
+func (s *Service) reviewNotificationIsCurrent(j *Job, a Attempt, scope string) bool {
+	if scope != "application" || baseStore(a.Store) != "tencent" {
+		return true
+	}
+	packageName := j.Request.Packages[a.Region].PackageName
+	created, _ := time.Parse(time.RFC3339Nano, j.CreatedAt)
+	for _, other := range s.jobs {
+		if other.ID == j.ID || other.Request.ProfileID != j.Request.ProfileID || !formalPublication(other) {
+			continue
+		}
+		otherCreated, _ := time.Parse(time.RFC3339Nano, other.CreatedAt)
+		if otherCreated.Before(created) || (otherCreated.Equal(created) && other.ID < j.ID) {
+			continue
+		}
+		for _, published := range other.Attempts {
+			if published.Store == a.Store && published.State == "succeeded" && other.Request.Packages[published.Region].PackageName == packageName {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (s *Service) nextReviewNotification() *reviewNotificationWork {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,7 +103,7 @@ func (s *Service) nextReviewNotification() *reviewNotificationWork {
 				continue
 			}
 			n := a.Review.Notification
-			if n.Attempts >= 3 {
+			if n.Attempts >= 3 || !s.reviewNotificationIsCurrent(j, a, n.Scope) {
 				continue
 			}
 			due, _ := time.Parse(time.RFC3339Nano, n.NextAt)
@@ -92,44 +122,48 @@ func (s *Service) reviewCard(work reviewNotificationWork) any {
 	j, a, n := work.job, work.attempt, work.notice
 	p, _ := s.db.profile(j.Request.ProfileID)
 	clean := func(text string) string { return s.cleanNotificationText(j, p.Channels, text) }
-	label := labels[baseStore(a.Store)]
+	storeName := baseStore(a.Store)
+	label := labels[storeName]
 	if label == "" {
-		label = baseStore(a.Store)
+		label = storeName
 	}
 	if a.Account != "" {
 		label += " · " + a.Account
-	} else if a.Store != baseStore(a.Store) {
+	} else if a.Store != storeName {
 		label += " · " + a.Store
 	}
-	color := "blue"
-	if n.State == "approved" {
-		color = "green"
-	}
+	color := "green"
 	if n.State == "rejected" {
 		color = "red"
 	}
-	if n.State == "withdrawn" {
-		color = "orange"
+	tencentApplication := storeName == "tencent" && n.Scope == "application"
+	status := reviewNotificationLabel(&ReviewStatus{Scope: n.Scope, State: n.State, ApplicationState: n.State})
+	title := auditStateNames[n.State]
+	if n.Scope == "application" {
+		title = status
 	}
-	current := reviewNotificationLabel(&ReviewStatus{Scope: n.Scope, State: n.State, ApplicationState: n.State})
 	elements := []any{
 		plainElement("商店配置：" + clean(j.ProfileName) + "\n商店账号：" + clean(label)),
-		plainElement("状态变化：" + clean(n.Previous) + " → " + current),
-		plainElement("包名：" + clean(j.Request.Packages[a.Region].PackageName)),
 	}
-	if a.VersionName != "" || a.VersionCode != 0 {
-		elements = append(elements, plainElement(fmt.Sprintf("提交版本：%s (%d)", clean(a.VersionName), a.VersionCode)))
+	if !tencentApplication {
+		elements = append(elements, plainElement("状态变化："+clean(n.Previous)+" → "+status))
 	}
-	if n.VersionName != "" || n.VersionCode != 0 {
-		elements = append(elements, plainElement(fmt.Sprintf("商店返回版本：%s (%d)", clean(n.VersionName), n.VersionCode)))
+	elements = append(elements, plainElement("包名："+clean(j.Request.Packages[a.Region].PackageName)))
+	if !tencentApplication {
+		if a.VersionName != "" || a.VersionCode != 0 {
+			elements = append(elements, plainElement(fmt.Sprintf("提交版本：%s (%d)", clean(a.VersionName), a.VersionCode)))
+		}
+		if n.VersionName != "" || n.VersionCode != 0 {
+			elements = append(elements, plainElement(fmt.Sprintf("商店返回版本：%s (%d)", clean(n.VersionName), n.VersionCode)))
+		}
 	}
 	if n.Detail != "" {
 		elements = append(elements, plainElement("商店说明："+clean(n.Detail)))
 	}
-	if n.Scope == "application" {
+	if n.Scope == "application" && !tencentApplication {
 		elements = append(elements, plainElement("注意：这是商店当前应用状态，无法确认本次提交的审核结果，可能属于其他版本。"))
 	}
-	return feishuCard("🔔 shengshu 审核状态变化", color, elements)
+	return feishuCard(title, color, elements)
 }
 
 // Network calls run outside mu and use the monitor's shutdown context.
@@ -155,7 +189,7 @@ func (s *Service) runReviewNotification(ctx context.Context, work reviewNotifica
 			continue
 		}
 		n := a.Review.Notification
-		if n.Key != work.notice.Key || n.Attempts >= 3 {
+		if n.Key != work.notice.Key || n.Attempts >= 3 || !s.reviewNotificationIsCurrent(j, *a, n.Scope) {
 			s.mu.Unlock()
 			return
 		}

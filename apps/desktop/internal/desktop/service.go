@@ -45,6 +45,7 @@ type Service struct {
 	db                *database
 	dir               string
 	jobs              map[string]*Job
+	preflight         *Job
 	active            string
 	cancel            context.CancelFunc
 	done              chan struct{}
@@ -98,8 +99,13 @@ func NewService(dir string, emit func(string, any)) (*Service, error) {
 		j := jobs[i]
 		changed := false
 		for k := range j.Attempts {
-			if j.Attempts[k].Review != nil {
-				j.Attempts[k].Review.Checking = false
+			if review := j.Attempts[k].Review; review != nil {
+				review.Checking = false
+				// Notices queued by older versions must follow the current sending policy.
+				if review.Notification != nil && !shouldNotifyReview(review.Notification.State) {
+					review.Notification, review.NotificationError = nil, ""
+					changed = true
+				}
 			}
 			if normalizeLegacyReview(&j.Attempts[k]) {
 				changed = true
@@ -454,11 +460,18 @@ func cloneJob(j Job) Job {
 func (s *Service) GetJob(id string) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j := s.jobs[id]
+	j := s.jobLocked(id)
 	if j == nil {
 		return Job{}, fmt.Errorf("任务不存在")
 	}
 	return cloneJob(*j), nil
+}
+
+func (s *Service) jobLocked(id string) *Job {
+	if s.preflight != nil && s.preflight.ID == id {
+		return s.preflight
+	}
+	return s.jobs[id]
 }
 func selectedChannels(p Profile, req PublishRequest) ([]Channel, error) {
 	if len(req.Stores) == 0 {
@@ -667,8 +680,9 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 	for _, c := range channels {
 		j.Attempts = append(j.Attempts, Attempt{Store: c.Store, Region: c.Region, Account: c.Account, State: "queued"})
 	}
-	if kind == "publish" && !req.DryRun {
-		pre := s.jobs[req.PreflightID]
+	var pre *Job
+	if formalPublication(&j) {
+		pre = s.jobLocked(req.PreflightID)
 		if pre == nil || pre.State != "succeeded" || !pre.Request.DryRun || pre.Kind != "publish" {
 			return "", fmt.Errorf("请先完成预检查")
 		}
@@ -685,7 +699,10 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 				}
 			}
 		}
-		group := historyGroups(s.jobs)[historyRoot(pre, s.jobs)]
+		group := []*Job{pre}
+		if pre != s.preflight {
+			group = historyGroups(s.jobs)[historyRoot(pre, s.jobs)]
+		}
 		for _, name := range req.Stores {
 			if !slices.Contains(pre.Request.Stores, name) || accountPreflight(group, name) != pre.ID {
 				return "", fmt.Errorf("此账号预检查已被更新的尝试替代，请使用最新预检查")
@@ -693,11 +710,21 @@ func (s *Service) start(req PublishRequest, parent, kind string) (string, error)
 		}
 		j.ParentID = pre.ParentID
 	}
-	if err = s.db.saveJob(j); err != nil {
-		return "", err
+	if kind == "publish" && req.DryRun && parent == "" {
+		s.preflight = &j
+	} else {
+		if pre != nil && pre == s.preflight {
+			if err = s.db.saveInitialPublication(*pre, j); err != nil {
+				return "", err
+			}
+			s.jobs[pre.ID] = pre
+			s.preflight = nil
+		} else if err = s.db.saveJob(j); err != nil {
+			return "", err
+		}
+		s.jobs[j.ID] = &j
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(req.TimeoutSeconds)*time.Second)
-	s.jobs[j.ID] = &j
 	s.active = j.ID
 	s.cancel = cancel
 	s.done = make(chan struct{})
@@ -711,13 +738,14 @@ func (s *Service) Cancel(id string) error {
 	if s.active != id {
 		return fmt.Errorf("任务未运行")
 	}
-	if s.jobs[id].State != "running" {
+	j := s.jobLocked(id)
+	if j.State != "running" {
 		// Submission is already final; only cancel an outstanding notification.
 		s.cancel()
 		return nil
 	}
-	s.jobs[id].Cancelling = true
-	err := s.persistJobLocked(s.jobs[id])
+	j.Cancelling = true
+	err := s.persistJobLocked(j)
 	s.cancel()
 	return err
 }
@@ -810,7 +838,7 @@ func collectStrings(v any, out *[]string) {
 func (s *Service) mutate(id string, fn func(*Job)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j := s.jobs[id]
+	j := s.jobLocked(id)
 	fn(j)
 	return s.persistJobLocked(j)
 }
@@ -835,7 +863,7 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, done c
 	defer func() {
 		if recover() != nil {
 			s.mu.Lock()
-			j := s.jobs[id]
+			j := s.jobLocked(id)
 			j.Error = "任务发生内部错误，请检查配置后重试"
 			for k := range j.Attempts {
 				if j.Attempts[k].State != "succeeded" {

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe,expect,it,vi } from "vitest";
 import { cleanup,fireEvent,render,screen,waitFor } from "@testing-library/react";
 import { HistoryWorkspace } from "./HistoryWorkspace";
 import type { HistorySummary } from "./history-model";
-import type { Job, ReviewStatus } from "./types";
+import type { Attempt, Job, ReviewStatus } from "./types";
 
-const attempt = {store:"huawei.company",region:"domestic",account:"公司",state:"failed",phase:"",bytes:0,total:0,error:"凭证被拒绝",duration_ms:0,category:"",external_id:""};
+const attempt: Attempt = {store:"huawei.company",region:"domestic",account:"公司",state:"failed",phase:"",bytes:0,total:0,error:"凭证被拒绝",duration_ms:0,category:"",external_id:""};
 const item = {id:"root",profile_id:"p",profile_name:"测试应用",kind:"publish",state:"partial_failed",created_at:"2026-10-19T00:00:00Z",activity_at:"2026-10-19T00:00:00Z",accounts:[{job_id:"live",package_name:"com.example",attempt}],records:2,active_id:"",cancelling:false,preflight_id:"",watching:false,attention:true} as HistorySummary;
 const record = {id:"live",profile_name:"测试应用",kind:"publish",state:"failed",created_at:item.created_at,request:{profile_id:"p",stores:[attempt.store],bindings:{[attempt.store]:"domestic"},packages:{domestic:{package_name:"com.example",path:"/local/file.apk"}},notes:"修复问题",timeout_seconds:600,dry_run:false},attempts:[attempt]} as Job;
 const api=vi.fn();
@@ -79,7 +79,7 @@ describe("任务历史按需加载",()=>{
   });
   it("待确认中提交最后一个账号后，保留任务和实时进度直到切换筛选",async()=>{
     const pre={...record,id:"pre",state:"succeeded",request:{...record.request,dry_run:true}};
-    currentItem={...item,kind:"preflight",state:"succeeded",preflight_id:"pre",accounts:[{...item.accounts[0],preflight_id:"pre",preflight_only:true,attempt:{...item.accounts[0].attempt,state:"succeeded",error:""}}]};
+    currentItem={...item,preflight_id:"pre",accounts:[{...item.accounts[0],preflight_id:"pre",retry_check:{job_id:pre.id,attempt:{...attempt,state:"succeeded",error:""}}}]};
     let progress:((e:unknown)=>void)|undefined;
     window.runtime={EventsOn:(name:string,handler:(e:unknown)=>void)=>{if(name==="job.progress")progress=handler;return ()=>{};}};
     api.mockImplementation(async(method:string,...args:unknown[])=>{
@@ -88,7 +88,7 @@ describe("任务历史按需加载",()=>{
         if(q.quick==="confirm" && !currentItem.preflight_id)return {total:0,items:[],retained:q.keep_id===item.id?currentItem:undefined};
         return {total:1,items:[currentItem]};
       }
-      if(method==="HistoryDetails")return [pre];
+      if(method==="HistoryDetails")return [pre,record];
       if(method==="Confirm")return true;
       if(method==="StartPublish"){
         currentItem={...currentItem,kind:"publish",state:"running",preflight_id:"",active_id:"new-live",accounts:[{...item.accounts[0],job_id:"new-live",attempt:{...item.accounts[0].attempt,state:"running",error:""}}]};
@@ -172,10 +172,10 @@ describe("任务历史按需加载",()=>{
     expect(screen.queryByText("测试应用")).toBeNull();
     expect(api.mock.calls.some(c=>c[0]==="QueryHistory" && c[1].offset===20 && c[1].limit===20)).toBe(true);
   });
-  it("首次预检查也提供确认，正式提交沿用完整原参数",async()=>{
-    currentItem={...item,kind:"preflight",state:"succeeded",preflight_id:"pre",accounts:[{...item.accounts[0],preflight_id:"pre",preflight_only:true,attempt:{...item.accounts[0].attempt,state:"succeeded",error:""}}]};
+  it("已发布任务在重试检查后沿用完整原参数提交",async()=>{
     const pre={...record,id:"pre",state:"succeeded",request:{...record.request,dry_run:true}};
-    api.mockImplementation(async(method:string)=>method==="QueryHistory"?{total:1,items:[currentItem]}:method==="HistoryDetails"?[pre]:true);
+    currentItem={...item,preflight_id:"pre",accounts:[{...item.accounts[0],preflight_id:"pre",retry_check:{job_id:pre.id,attempt:{...attempt,state:"succeeded",error:""}}}]};
+    api.mockImplementation(async(method:string)=>method==="QueryHistory"?{total:1,items:[currentItem]}:method==="HistoryDetails"?[pre,record]:true);
     render(<HistoryWorkspace {...props}/>);
     await screen.findByText("测试应用");
     fireEvent.click(screen.getByRole("button",{name:/测试应用/}));
@@ -202,13 +202,14 @@ describe("任务历史按需加载",()=>{
   });
   it("多账号各自行内提交，取消确认不会提交或收起",async()=>{
     const second="xiaomi.company";
-    currentItem={...item,kind:"preflight",state:"succeeded",preflight_id:"pre",accounts:[
+    currentItem={...item,preflight_id:"pre",accounts:[
+      {...item.accounts[0],attempt:{...attempt,store:"oppo",state:"succeeded",error:""}},
       {...item.accounts[0],preflight_id:"pre",preflight_only:true,attempt:{...item.accounts[0].attempt,state:"succeeded",error:""}},
       {...item.accounts[0],preflight_id:"pre",preflight_only:true,attempt:{...item.accounts[0].attempt,store:second,state:"succeeded",error:""}},
     ]};
     const pre={...record,id:"pre",state:"succeeded",request:{...record.request,dry_run:true,stores:[attempt.store,second],bindings:{[attempt.store]:"domestic",[second]:"domestic"}}};
     let accept=false;
-    api.mockImplementation(async(method:string)=>method==="QueryHistory"?{total:1,items:[currentItem]}:method==="HistoryDetails"?[pre]:method==="Confirm"?accept:"new-job");
+    api.mockImplementation(async(method:string)=>method==="QueryHistory"?{total:1,items:[currentItem]}:method==="HistoryDetails"?[record,pre]:method==="Confirm"?accept:"new-job");
     render(<HistoryWorkspace {...props}/>);
     await screen.findByText("测试应用");fireEvent.click(screen.getByRole("button",{name:/测试应用/}));
     fireEvent.click(await screen.findByRole("button",{name:/提交 huawei/}));
