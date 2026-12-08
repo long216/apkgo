@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/shogo82148/androidbinary"
 	"github.com/shogo82148/androidbinary/apk"
@@ -18,12 +19,11 @@ import (
 // first. androidbinary resolves the icon resource for the requested
 // config, and a zero density means mdpi — the 48px variant, which is what
 // used to put blurry icons in store consoles (#51). 0xFFFE (anydpi) is
-// deliberately not in the list: it resolves to the adaptive-icon XML,
-// which image.Decode can't read. Lower densities are fallbacks for APKs
-// that only ship an adaptive XML at the top end.
+// tried separately when the APK has no decodable launcher bitmap.
 var iconDensities = []uint16{640, 480, 320, 240, 160}
 
-// LauncherIcon decodes the densest launcher icon the APK at path ships.
+// LauncherIcon decodes the densest launcher bitmap the APK at path ships,
+// or renders its adaptive icon when no usable bitmap is available.
 func LauncherIcon(path string) (image.Image, error) {
 	var img image.Image
 	err := withFile(path, "apk", func(r io.ReaderAt, size int64) (err error) {
@@ -49,6 +49,14 @@ func LauncherIconAt(r io.ReaderAt, size int64) (image.Image, error) {
 			return img, nil
 		}
 		errs = append(errs, fmt.Errorf("density %d: %w", d, err))
+	}
+	iconPath, err := pkg.Manifest().App.Icon.WithResTableConfig(&androidbinary.ResTableConfig{Density: 0xFFFE}).String()
+	if err == nil && strings.HasSuffix(iconPath, ".xml") {
+		img, err := adaptiveLauncherIcon(r, size, iconPath)
+		if err == nil {
+			return img, nil
+		}
+		errs = append(errs, fmt.Errorf("adaptive icon: %w", err))
 	}
 	return nil, fmt.Errorf("read icon: %w", errors.Join(errs...))
 }
