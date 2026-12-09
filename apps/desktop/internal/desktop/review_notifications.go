@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -25,16 +26,6 @@ func reviewNotificationState(r *ReviewStatus) string {
 	}
 	return ""
 }
-func reviewNotificationLabel(r *ReviewStatus) string {
-	label := auditStateNames[reviewNotificationState(r)]
-	if label == "" {
-		return "等待确认"
-	}
-	if r.Scope == "application" {
-		return "应用状态 · " + label
-	}
-	return "本次提交 · " + label
-}
 func reviewNotificationKey(r *ReviewStatus) string {
 	state := reviewNotificationState(r)
 	if auditStateNames[state] == "" {
@@ -43,12 +34,12 @@ func reviewNotificationKey(r *ReviewStatus) string {
 	data, _ := json.Marshal([]any{r.Scope, state, r.VersionName, r.VersionCode})
 	return string(data)
 }
-func newReviewNotification(r *ReviewStatus, key, previous string) *ReviewNotification {
+func newReviewNotification(r *ReviewStatus, key string) *ReviewNotification {
 	detail := r.Detail
 	if r.Scope == "application" {
 		detail = r.ApplicationDetail
 	}
-	return &ReviewNotification{Key: key, Previous: previous, Scope: r.Scope, State: reviewNotificationState(r), Detail: detail, VersionName: r.VersionName, VersionCode: r.VersionCode, NextAt: now()}
+	return &ReviewNotification{Key: key, Scope: r.Scope, State: reviewNotificationState(r), Detail: detail, VersionName: r.VersionName, VersionCode: r.VersionCode, NextAt: now()}
 }
 
 type reviewNotificationWork struct {
@@ -136,34 +127,96 @@ func (s *Service) reviewCard(work reviewNotificationWork) any {
 	if n.State == "rejected" {
 		color = "red"
 	}
-	tencentApplication := storeName == "tencent" && n.Scope == "application"
-	status := reviewNotificationLabel(&ReviewStatus{Scope: n.Scope, State: n.State, ApplicationState: n.State})
-	title := auditStateNames[n.State]
-	if n.Scope == "application" {
-		title = status
+	title := clean(label) + " · "
+	if n.Scope == "application" && storeName != "tencent" {
+		title += "应用状态 · "
 	}
-	elements := []any{
-		plainElement("商店配置：" + clean(j.ProfileName) + "\n商店账号：" + clean(label)),
-	}
-	if !tencentApplication {
-		elements = append(elements, plainElement("状态变化："+clean(n.Previous)+" → "+status))
-	}
-	elements = append(elements, plainElement("包名："+clean(j.Request.Packages[a.Region].PackageName)))
-	if !tencentApplication {
-		if a.VersionName != "" || a.VersionCode != 0 {
-			elements = append(elements, plainElement(fmt.Sprintf("提交版本：%s (%d)", clean(a.VersionName), a.VersionCode)))
+	title += auditStateNames[n.State]
+	name, code := n.VersionName, n.VersionCode
+	if n.Scope == "submission" {
+		if a.VersionName != "" {
+			name = a.VersionName
 		}
-		if n.VersionName != "" || n.VersionCode != 0 {
-			elements = append(elements, plainElement(fmt.Sprintf("商店返回版本：%s (%d)", clean(n.VersionName), n.VersionCode)))
+		if a.VersionCode != 0 {
+			code = a.VersionCode
+		}
+	} else if storeName == "tencent" {
+		name, code = "", 0
+	}
+	version := feishuVersion(clean(name), code)
+	pkg := clean(j.Request.Packages[a.Region].PackageName)
+	profile := clean(j.ProfileName)
+	var elements []any
+	if version != "" {
+		var heading any = plainElement(version)
+		if profile != "" {
+			heading = feishuColumns(heading, feishuNote(profile))
+		}
+		elements = append(elements, heading)
+	} else if profile != "" {
+		if pkg == "" {
+			elements = append(elements, feishuNote(profile))
+		} else {
+			elements = append(elements, feishuColumns(feishuNote(pkg), feishuNote(profile)))
+			pkg = ""
 		}
 	}
-	if n.Detail != "" {
-		elements = append(elements, plainElement("商店说明："+clean(n.Detail)))
+	if n.State == "approved" {
+		if sale := reviewSaleStatus(storeName, n.Detail); sale != "" {
+			var availability any = feishuNote(sale)
+			if sale == "已上架" || sale == "已发布" {
+				availability = feishuStatus(sale, "green")
+			}
+			if pkg != "" {
+				elements = append(elements, feishuColumns(feishuNote(pkg), availability))
+				pkg = ""
+			} else {
+				elements = append(elements, feishuNote(sale))
+			}
+		}
 	}
-	if n.Scope == "application" && !tencentApplication {
-		elements = append(elements, plainElement("注意：这是商店当前应用状态，无法确认本次提交的审核结果，可能属于其他版本。"))
+	if pkg != "" {
+		elements = append(elements, feishuNote(pkg))
+	}
+	if n.State == "rejected" {
+		if detail := reviewRejectionReason(clean(strings.TrimSpace(n.Detail))); detail != "" {
+			elements = append(elements, plainElement("驳回原因："+detail))
+		}
+	}
+	if len(elements) == 0 {
+		elements = append(elements, plainElement(auditStateNames[n.State]))
 	}
 	return feishuCard(title, color, elements)
+}
+
+func reviewSaleStatus(storeName, detail string) string {
+	switch storeName {
+	case "vivo":
+		_, sale, _ := strings.Cut(detail, "上架状态：")
+		switch sale {
+		case "已上架", "待上架", "已下架":
+			return sale
+		}
+	case "googleplay":
+		switch detail {
+		case "RELEASE_LIFECYCLE_STATE_PUBLISHED":
+			return "已发布"
+		case "RELEASE_LIFECYCLE_STATE_APPROVED_NOT_PUBLISHED":
+			return "待发布"
+		}
+	}
+	return ""
+}
+
+func reviewRejectionReason(detail string) string {
+	switch detail {
+	case "审核不通过", "审核驳回", "审核失败", "RELEASE_LIFECYCLE_STATE_NOT_APPROVED":
+		return ""
+	}
+	if strings.HasPrefix(detail, "releaseState=") || strings.HasPrefix(detail, "上架状态：") {
+		return ""
+	}
+	return detail
 }
 
 // Network calls run outside mu and use the monitor's shutdown context.

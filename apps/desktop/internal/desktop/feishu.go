@@ -43,6 +43,21 @@ func feishuNote(text string) map[string]any {
 	return map[string]any{"tag": "note", "elements": []any{map[string]string{"tag": "plain_text", "content": text}}}
 }
 
+func feishuStatus(text, color string) map[string]string {
+	return map[string]string{"tag": "markdown", "text_align": "right",
+		"content": fmt.Sprintf("<font color='%s'>%s</font>", color, text)}
+}
+
+func feishuVersion(name string, code int32) string {
+	if code == 0 {
+		return name
+	}
+	if name == "" {
+		return fmt.Sprint(code)
+	}
+	return fmt.Sprintf("%s (%d)", name, code)
+}
+
 func feishuCard(title, color string, elements []any) map[string]any {
 	return map[string]any{"msg_type": "interactive", "card": map[string]any{
 		"config":   map[string]bool{"wide_screen_mode": true},
@@ -163,14 +178,7 @@ func (s *Service) publicationCard(j Job) any {
 	shown := 0
 render:
 	for groupIndex, group := range groupOrder {
-		version := clean(group.version)
-		if group.code != 0 {
-			if version == "" {
-				version = fmt.Sprint(group.code)
-			} else {
-				version += fmt.Sprintf(" (%d)", group.code)
-			}
-		}
+		version := feishuVersion(clean(group.version), group.code)
 		if version == "" {
 			version = "版本未知"
 		}
@@ -224,10 +232,7 @@ render:
 			case a.State == "cancelled" || a.State == "interrupted":
 				status, statusColor = "未完成", "grey"
 			}
-			row = append(row, feishuColumns(plainElement(clean(name)), map[string]string{
-				"tag": "markdown", "text_align": "right",
-				"content": fmt.Sprintf("<font color='%s'>%s</font>", statusColor, status),
-			}))
+			row = append(row, feishuColumns(plainElement(clean(name)), feishuStatus(status, statusColor)))
 			if a.Error != "" {
 				row = append(row, plainElement(clean(a.Error)))
 			}

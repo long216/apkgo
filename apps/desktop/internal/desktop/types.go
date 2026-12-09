@@ -124,7 +124,6 @@ type ReviewStatus struct {
 // even after polling stops, and outstanding delivery resumes after restart.
 type ReviewNotification struct {
 	Key         string `json:"key"`
-	Previous    string `json:"previous"`
 	Scope       string `json:"scope"`
 	State       string `json:"state"`
 	Detail      string `json:"detail"`

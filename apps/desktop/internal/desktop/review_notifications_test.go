@@ -75,10 +75,10 @@ func TestReviewNotificationsOnlyOnApprovalOrRejection(t *testing.T) {
 		t.Fatal("terminal result must stop polling but keep delivery", r)
 	}
 	sendReviewNow(t, s)
-	if len(payloads) != 1 || !strings.Contains(payloads[0], "审核驳回") || !strings.Contains(payloads[0], "签名不一致") || !strings.Contains(payloads[0], "审核中") || strings.Contains(payloads[0], "cn-secret") {
+	if len(payloads) != 1 || !strings.Contains(payloads[0], "驳回原因：签名不一致") || strings.Contains(payloads[0], "审核中") || strings.Contains(payloads[0], "cn-secret") {
 		t.Fatal(payloads)
 	}
-	assertFeishuCardTitle(t, payloads[0], "审核驳回")
+	assertFeishuCardTitle(t, payloads[0], "desktopcn · 审核驳回")
 	queryReviewNow(t, s, id)
 	if s.nextReviewNotification() != nil {
 		t.Fatal("terminal state duplicated")
@@ -127,21 +127,50 @@ func TestReviewNotificationUnknownUnsupportedAndOtherVersion(t *testing.T) {
 		t.Fatal("wrong version attributed to submission", r)
 	}
 	sendReviewNow(t, s)
-	for _, text := range []string{"应用状态", "无法确认本次提交", "提交版本：1.0 (100)", "商店返回版本：0.9 (99)"} {
+	for _, text := range []string{"应用状态", "0.9 (99)"} {
 		if !strings.Contains(payload, text) {
 			t.Fatal("missing attribution", text, payload)
 		}
 	}
+	if strings.Contains(payload, "1.0 (100)") {
+		t.Fatal("card displays a different build as the reviewed version", payload)
+	}
+	assertFeishuCardTitle(t, payload, "desktopcn · 应用状态 · 审核通过")
 	result.VersionName, result.VersionCode = "1.0", 100
 	r = queryReviewNow(t, s, id)
 	if r.Scope != "submission" {
 		t.Fatal(r)
 	}
 	sendReviewNow(t, s)
-	if !strings.Contains(payload, "本次提交 · 审核通过") {
+	if strings.Count(payload, "1.0 (100)") != 1 || strings.Contains(payload, "状态变化") {
 		t.Fatal(payload)
 	}
-	assertFeishuCardTitle(t, payload, "审核通过")
+	assertFeishuCardTitle(t, payload, "desktopcn · 审核通过")
+}
+
+func TestVivoReviewCardShowsVersionAndAvailability(t *testing.T) {
+	s, _, req := fixture(t)
+	work := reviewNotificationWork{
+		job:     Job{Request: req, ProfileName: "vidu"},
+		attempt: Attempt{Store: "vivo", Region: "domestic", VersionName: "4.3.7", VersionCode: 208101145},
+		notice:  ReviewNotification{Scope: "submission", State: "approved", Detail: "上架状态：已上架", VersionName: "4.3.7", VersionCode: 208101145},
+	}
+	data, err := json.Marshal(s.reviewCard(work))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := string(data)
+	assertFeishuCardTitle(t, card, "vivo · 审核通过")
+	for _, value := range []string{"4.3.7 (208101145)", "com.cn", "vidu", "已上架"} {
+		if strings.Count(card, value) != 1 {
+			t.Fatalf("expected one %q in %s", value, card)
+		}
+	}
+	for _, value := range []string{"状态变化", "商店返回版本", "商店配置", "商店说明", "通知编号"} {
+		if strings.Contains(card, value) {
+			t.Fatalf("unexpected %q in %s", value, card)
+		}
+	}
 }
 
 func TestTencentReviewCardShowsOnlyCurrentApplicationStatus(t *testing.T) {
@@ -153,21 +182,21 @@ func TestTencentReviewCardShowsOnlyCurrentApplicationStatus(t *testing.T) {
 		t.Run(tc.state, func(t *testing.T) {
 			work := reviewNotificationWork{
 				job:     Job{Request: req, ProfileName: p.Name},
-				attempt: Attempt{Store: "tencent.company", Region: "domestic", VersionName: "4.3.7", VersionCode: 208101145},
-				notice:  ReviewNotification{Scope: "application", State: tc.state, Previous: "审核中", Detail: tc.reason, VersionName: "4.3.6", VersionCode: 208101139},
+				attempt: Attempt{Store: "tencent", Region: "domestic", VersionName: "4.3.7", VersionCode: 208101145},
+				notice:  ReviewNotification{Scope: "application", State: tc.state, Detail: tc.reason, VersionName: "4.3.6", VersionCode: 208101139},
 			}
 			data, err := json.Marshal(s.reviewCard(work))
 			if err != nil {
 				t.Fatal(err)
 			}
 			card := string(data)
-			assertFeishuCardTitle(t, card, "应用状态 · "+tc.status)
-			for _, want := range []string{"应用宝", "应用状态 · " + tc.status, "com.cn", tc.reason} {
+			assertFeishuCardTitle(t, card, "应用宝 · "+tc.status)
+			for _, want := range []string{"com.cn", tc.reason} {
 				if !strings.Contains(card, want) {
 					t.Fatalf("missing %q in %s", want, card)
 				}
 			}
-			for _, unwanted := range []string{"注意：", "本次提交", "审核中", "提交版本", "商店返回版本", "208101145", "208101139"} {
+			for _, unwanted := range []string{"应用状态", "注意：", "本次提交", "审核中", "提交版本", "商店返回版本", "208101145", "208101139"} {
 				if strings.Contains(card, unwanted) {
 					t.Fatalf("found %q in %s", unwanted, card)
 				}
@@ -288,7 +317,7 @@ func TestReviewNotificationUpgradeDiscardsQueuedIntermediateStatuses(t *testing.
 			queryReviewNow(t, s, id)
 			if err := s.mutate(id, func(j *Job) {
 				r := j.Attempts[0].Review
-				r.Notification = newReviewNotification(r, r.NotificationKey, "等待确认")
+				r.Notification = newReviewNotification(r, r.NotificationKey)
 				r.NotificationError = "旧通知等待重试"
 			}); err != nil {
 				t.Fatal(err)
@@ -427,7 +456,7 @@ func TestReviewNotificationLegacyBaselineAndDemo(t *testing.T) {
 	}
 	if err := s.mutate(id, func(j *Job) {
 		r := j.Attempts[0].Review
-		r.Notification = newReviewNotification(r, reviewNotificationKey(r), "等待确认")
+		r.Notification = newReviewNotification(r, reviewNotificationKey(r))
 	}); err != nil {
 		t.Fatal(err)
 	}

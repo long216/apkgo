@@ -348,7 +348,6 @@ func (s *Service) runAudit(parent context.Context, work auditWork) {
 		}
 		r := a.Review
 		previousKey := r.NotificationKey
-		previousLabel := reviewNotificationLabel(r)
 		// Existing cached reviews form a baseline, not an upgrade-time blast.
 		if previousKey == "" && r.CheckedAt != "" {
 			previousKey = reviewNotificationKey(r)
@@ -381,7 +380,7 @@ func (s *Service) runAudit(parent context.Context, work auditWork) {
 					r.NotificationError = ""
 					if settingsErr == nil && settings.FeishuWebhookURL != "" && j.Kind == "publish" &&
 						shouldNotifyReview(reviewNotificationState(r)) && s.reviewNotificationIsCurrent(j, *a, r.Scope) {
-						r.Notification = newReviewNotification(r, key, previousLabel)
+						r.Notification = newReviewNotification(r, key)
 					}
 				}
 				r.NotificationKey = key
