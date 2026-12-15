@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - platform: macOS Universal
-            runner: macos-15
+            runner: macos-latest
             artifact: APKGo-Desktop-macOS-universal.dmg
           - platform: Windows x64
             runner: windows-2025
@@ -51,7 +51,7 @@ jobs:
         run: |
           bash scripts/build.sh -platform darwin/universal
           app="build/bin/APKGo Desktop.app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/shengshu"
+          lipo "$app/Contents/MacOS/shengshu" -verify_arch arm64 x86_64
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           mkdir build/dmg
