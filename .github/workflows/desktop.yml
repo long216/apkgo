@@ -1,0 +1,88 @@
+name: APKGo Desktop
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS Universal
+            runner: macos-latest
+            artifact: APKGo-Desktop-macOS-universal.dmg
+          - platform: Windows x64
+            runner: windows-2025
+            artifact: APKGo-Desktop-Windows-x64-Setup.exe
+          - platform: Linux x64
+            runner: ubuntu-24.04
+            artifact: APKGo-Desktop-Linux-x64.tar.gz
+
+    defaults:
+      run:
+        working-directory: apps/desktop
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/desktop/go.mod
+          cache-dependency-path: |
+            apps/desktop/go.sum
+            go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/frontend/package-lock.json
+
+      - name: Build macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          bash scripts/build.sh -platform darwin/universal
+          app="build/bin/APKGo Desktop.app"
+          lipo "$app/Contents/MacOS/shengshu" -verify_arch arm64 x86_64
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          mkdir build/dmg
+          mv "$app" build/dmg/
+          ln -s /Applications build/dmg/Applications
+          hdiutil create -volname "APKGo Desktop" -srcfolder build/dmg -format UDZO "build/bin/${{ matrix.artifact }}"
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+            $env:Path += ";${env:ProgramFiles(x86)}\NSIS"
+          }
+          ./scripts/build.ps1 -Installer
+          Rename-Item -LiteralPath 'build/bin/APKGo Desktop-amd64-installer.exe' -NewName '${{ matrix.artifact }}'
+
+      - name: Build Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+          bash scripts/build.sh -platform linux/amd64 -tags webkit2_41 -o apkgo-desktop
+          test -x build/bin/apkgo-desktop
+          tar -czf "build/bin/${{ matrix.artifact }}" -C build/bin apkgo-desktop
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: apps/desktop/build/bin/${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
